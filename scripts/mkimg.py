@@ -18,11 +18,16 @@ then lays the cairn at 0x100000 the same way.
   --leaf name=path    lay a leaf (data) in the cairn (repeatable, name <=64,
                       no '/' - flat grove, house voice)
   --spark name=path   lay a spark (raw nasm -f bin, or a Gleam ELF64 ET_EXEC)
+  --bad-spark name    that spark's record xor is wrong; the cairn sum is redone
+  --lie-spark name    one data byte flipped and the xor fixed; the mark stays stale
   --cairn-out path    also write the cairn blob (ESP / EFI/BOOT/CAIRN)
 """
 import argparse
+import hashlib
+import hmac
 import struct
 import sys
+from pathlib import Path
 
 SECTOR = 512
 LD_SLOTS = 32                       # sectors reserved for the loader
@@ -66,6 +71,73 @@ def kmap(kernel_lba: int, kernel_sectors: int, kernel_xor: int,
     return sector_pad(head)
 
 
+def spark_key() -> bytes:
+    path = Path(__file__).resolve().parents[1] / "kernel" / "spark.key"
+    try:
+        key = path.read_bytes()
+    except OSError as exc:
+        sys.exit(f"mkimg: {exc}")
+    if len(key) != 32:
+        sys.exit(f"mkimg: {path} must be 32 bytes")
+    return key
+
+
+def spark_mark(name: bytes, data: bytes) -> bytes:
+    msg = b"kindling-spark" + name + b"\0" + data
+    return hmac.new(spark_key(), msg, hashlib.sha256).digest()
+
+
+def walk_records(buf: bytearray):
+    """Yield (off, kind, name, da, dl, xe, end) for each cairn record."""
+    off = 0
+    while off + 8 <= len(buf):
+        kind = struct.unpack_from("<I", buf, off)[0]
+        nl = buf[off + 4]
+        if nl == 0 or nl > 64 or off + 5 + nl > len(buf):
+            sys.exit(f"mkimg: cairn record at {off} is not walkable")
+        name = bytes(buf[off + 5:off + 5 + nl])
+        de = (off + 5 + nl + 3) & ~3
+        if de + 4 > len(buf):
+            sys.exit(f"mkimg: cairn record at {off} is short")
+        dl = struct.unpack_from("<I", buf, de)[0]
+        da = de + 4
+        xe = (da + dl + 3) & ~3
+        end = xe + 4 + (32 if kind == 1 else 0)
+        if end > len(buf):
+            sys.exit(f"mkimg: cairn record at {off} is truncated")
+        yield off, kind, name, da, dl, xe, end
+        off = end
+
+
+def spoil_record(recs: bytes, name: str) -> bytes:
+    """Flip one spark's record xor. The mark and the cairn sum stay honest."""
+    want = name.encode("ascii")
+    buf = bytearray(recs)
+    for _off, kind, got, _da, _dl, xe, _end in walk_records(buf):
+        if got == want:
+            if kind != 1:
+                sys.exit(f"mkimg: {name!r} is not a spark")
+            cur = struct.unpack_from("<I", buf, xe)[0]
+            struct.pack_into("<I", buf, xe, cur ^ 1)
+            return bytes(buf)
+    sys.exit(f"mkimg: --bad-spark {name!r} is not in this cairn")
+
+
+def lie_record(recs: bytes, name: str) -> bytes:
+    """Flip one data byte and fix the xor. The mark stays the old one."""
+    want = name.encode("ascii")
+    buf = bytearray(recs)
+    for _off, kind, got, da, dl, xe, _end in walk_records(buf):
+        if got == want:
+            if kind != 1 or dl == 0:
+                sys.exit(f"mkimg: {name!r} is not a spark with bytes")
+            buf[da] ^= 1
+            data = bytes(buf[da:da + dl])
+            struct.pack_into("<I", buf, xe, xor32(data))
+            return bytes(buf)
+    sys.exit(f"mkimg: --lie-spark {name!r} is not in this cairn")
+
+
 def cast_leaf(name: str, data: bytes, kind: int) -> bytes:
     if not (1 <= len(name) <= 64) or "/" in name:
         sys.exit(f"mkimg: bad leaf name {name!r} (1-64 chars, no '/')")
@@ -80,6 +152,8 @@ def cast_leaf(name: str, data: bytes, kind: int) -> bytes:
     rec += struct.pack("<I", len(data)) + data
     rec += b"\0" * (-len(rec) % 4)
     rec += struct.pack("<I", xor32(data))
+    if kind == 1:
+        rec += spark_mark(tag, data)
     return rec
 
 
@@ -94,6 +168,10 @@ def main() -> int:
                     help="lay a leaf: name=path (repeatable)")
     ap.add_argument("--spark", action="append", default=[],
                     help="lay a spark: name=path (repeatable)")
+    ap.add_argument("--bad-spark", default=None,
+                    help="flip that spark's record xor; the cairn sum is recomputed")
+    ap.add_argument("--lie-spark", default=None,
+                    help="flip one data byte, fix the xor, leave the mark stale")
     ap.add_argument("--cairn-out", default=None,
                     help="write the cairn blob (needs --leaf/--spark)")
     args = ap.parse_args()
@@ -142,6 +220,10 @@ def main() -> int:
                 recs += cast_leaf(name, open(path, "rb").read(), 1)
             except OSError as exc:
                 sys.exit(f"mkimg: {exc}")
+        if args.bad_spark:
+            recs = spoil_record(recs, args.bad_spark)
+        if args.lie_spark:
+            recs = lie_record(recs, args.lie_spark)
         nleaves = len(args.leaf) + len(args.spark)
         cairn = struct.pack("<3I", CAIR_MAGIC, CAIR_VERSION, nleaves) + recs
         cairn = sector_pad(cairn)

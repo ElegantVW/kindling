@@ -26,12 +26,8 @@ pub const CAST: u64 = 15;
 
 const EPERM: u64 = 1;
 const EFAULT: u64 = 14;
-#[cfg(feature = "house-test")]
-const ENOENT: u64 = 2;
 const EIO: u64 = 5;
 const EAGAIN: u64 = 11;
-#[cfg(feature = "house-test")]
-const ENODEV: u64 = 19;
 const ENOSYS: u64 = 38;
 
 fn err(n: u64) -> u64 {
@@ -166,14 +162,15 @@ fn covers(ptr: u64, len: u64, base: u64, size: u64) -> bool {
     ptr >= base && end <= bend
 }
 
-/// A live spark may only hand Kindling its own image or its cup.
+/// A spark may only hand Kindling its own image or its cup.
+/// The first spark and a spawned one share this check.
 fn user_ok(ptr: u64, len: u64) -> bool {
-    if !light_live() {
+    let b = cur_bounds();
+    if b.on == 0 {
         return false;
     }
-    let c = take_child();
-    let span = c.spark_len.div_ceil(crate::mm::PAGE) * crate::mm::PAGE;
-    covers(ptr, len, c.va, span) || covers(ptr, len, c.cup_base, crate::mm::STACK_MANA)
+    let span = b.len.div_ceil(crate::mm::PAGE) * crate::mm::PAGE;
+    covers(ptr, len, b.va, span) || covers(ptr, len, b.cup, b.cup_len)
 }
 
 const NAME_CAP: usize = 64;
@@ -183,7 +180,49 @@ static mut SPARK_NLEN: usize = 0;
 static mut PARENT_NAME: [u8; NAME_CAP] = [0; NAME_CAP];
 static mut PARENT_NLEN: usize = 0;
 
-/// Suite commands. Stow of these names is refused. ASCII case is folded.
+#[derive(Clone, Copy)]
+struct Bounds {
+    on: u64,
+    va: u64,
+    len: u64,
+    cup: u64,
+    cup_len: u64,
+}
+
+static mut CUR: Bounds = Bounds {
+    on: 0,
+    va: 0,
+    len: 0,
+    cup: 0,
+    cup_len: 0,
+};
+static mut PAR: Bounds = Bounds {
+    on: 0,
+    va: 0,
+    len: 0,
+    cup: 0,
+    cup_len: 0,
+};
+
+fn cur_bounds() -> Bounds {
+    unsafe { addr_of!(CUR).read() }
+}
+
+fn put_bounds(slot: *mut Bounds, b: Bounds) {
+    unsafe { slot.write(b) };
+}
+
+fn bounds_of(va: u64, len: u64, cup: u64, cup_len: u64) -> Bounds {
+    Bounds {
+        on: 1,
+        va,
+        len,
+        cup,
+        cup_len,
+    }
+}
+
+/// Suite commands. ASCII case is folded. Readable, never writable.
 const GROVE: &[&[u8]] = &[
     b"grove",
     b"bulwark",
@@ -222,17 +261,19 @@ fn write_name(slot: *mut [u8; NAME_CAP], name: &[u8]) -> usize {
     n
 }
 
-/// The spark Kindling is about to enter. Clears any saved parent.
-pub fn note_spark(name: &[u8]) {
+/// The first spark. Clears any saved parent. `va` is the address the spark uses.
+pub fn note_image(name: &[u8], va: u64, len: u64, cup: u64, cup_len: u64) {
     unsafe {
         let n = write_name(addr_of_mut!(SPARK_NAME), name);
         addr_of_mut!(SPARK_NLEN).write(n);
         addr_of_mut!(PARENT_NLEN).write(0);
     }
+    put_bounds(addr_of_mut!(PAR), Bounds { on: 0, va: 0, len: 0, cup: 0, cup_len: 0 });
+    put_bounds(addr_of_mut!(CUR), bounds_of(va, len, cup, cup_len));
 }
 
-/// A spawned spark. The current name is kept and restored when it smoors.
-pub fn note_child(name: &[u8]) {
+/// A spawned spark. The current name and bounds come back when it smoors.
+pub fn note_child_image(name: &[u8], va: u64, len: u64, cup: u64, cup_len: u64) {
     unsafe {
         let parent = addr_of!(SPARK_NAME).read();
         let pn = addr_of!(SPARK_NLEN).read();
@@ -240,7 +281,9 @@ pub fn note_child(name: &[u8]) {
         addr_of_mut!(PARENT_NLEN).write(pn);
         let n = write_name(addr_of_mut!(SPARK_NAME), name);
         addr_of_mut!(SPARK_NLEN).write(n);
+        put_bounds(addr_of_mut!(PAR), addr_of!(CUR).read());
     }
+    put_bounds(addr_of_mut!(CUR), bounds_of(va, len, cup, cup_len));
 }
 
 fn restore_parent() {
@@ -250,6 +293,8 @@ fn restore_parent() {
         addr_of_mut!(SPARK_NAME).write(parent);
         addr_of_mut!(SPARK_NLEN).write(pn);
         addr_of_mut!(PARENT_NLEN).write(0);
+        put_bounds(addr_of_mut!(CUR), addr_of!(PAR).read());
+        put_bounds(addr_of_mut!(PAR), Bounds { on: 0, va: 0, len: 0, cup: 0, cup_len: 0 });
     }
 }
 
@@ -302,7 +347,54 @@ fn grove_name(name: &[u8]) -> bool {
     false
 }
 
+/// Programs that are not Grove. Exact case, so `LEAF` stays a hand leaf.
+const KINDLED: &[&[u8]] = &[
+    b"ingle",
+    b"keeper",
+    b"bud",
+    b"leaf",
+    b"tale",
+    b"wick",
+    b"ember",
+    b"gleam",
+    b"pane",
+    b"splanc",
+];
+
+enum Place {
+    Grove,
+    Hand,
+    Kindled,
+}
+
+fn kindled_name(name: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < KINDLED.len() {
+        if KINDLED[i] == name {
+            return true;
+        }
+        i += 1;
+    }
+    crate::cairn::is_kindled(name)
+}
+
+fn place(name: &[u8]) -> Place {
+    if grove_name(name) {
+        Place::Grove
+    } else if kindled_name(name) {
+        Place::Kindled
+    } else {
+        Place::Hand
+    }
+}
+
+/// A hand leaf is not a program. Grove and kindled names may be kindled.
+pub fn may_spawn(name: &[u8]) -> bool {
+    !matches!(place(name), Place::Hand)
+}
+
 /// Leaves the house spark already uses. A name with no row was handed nothing.
+/// The spark's own name does not hand it anything else.
 fn handed(name: &[u8]) -> bool {
     let spark = spark_name();
     let n = spark_nlen();
@@ -325,8 +417,9 @@ fn handed(name: &[u8]) -> bool {
     false
 }
 
-/// Book names stay refused. A spark may touch only a leaf it was handed.
-/// A Grove name refuses `stow` even when handed.
+/// Book names stay refused. Three places otherwise.
+/// Grove may be read, never written. A kindled program is not a leaf.
+/// A hand leaf is only the one this spark was handed.
 fn user_leaf_ok(n: u64, name: u64) -> bool {
     if n != crate::cairn::GLEAN && n != crate::cairn::STOW {
         return true;
@@ -334,13 +427,17 @@ fn user_leaf_ok(n: u64, name: u64) -> bool {
     let (buf, nl) = user_name(name);
     let nm = &buf[..nl];
     let seal = nm == b"hands" || nm == b"twin";
-    if n == crate::cairn::GLEAN {
-        return !seal && handed(nm);
-    }
-    if seal || nm == b"hand" || grove_name(nm) {
+    if n == crate::cairn::GLEAN && seal {
         return false;
     }
-    handed(nm)
+    if n == crate::cairn::STOW && (seal || nm == b"hand") {
+        return false;
+    }
+    match place(nm) {
+        Place::Grove => n == crate::cairn::GLEAN,
+        Place::Kindled => false,
+        Place::Hand => handed(nm),
+    }
 }
 
 fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -431,13 +528,13 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64, cs: u64) -> u64 {
     if (cs & 3) == 3 {
-        if light_live() {
+        if cur_bounds().on != 0 {
             let bad = user_args_ok(n, a0, a1, a2);
             if bad != 0 {
                 return bad;
             }
-        } else if (n == crate::cairn::GLEAN || n == crate::cairn::STOW) && !user_leaf_ok(n, a0) {
-            return err(EPERM);
+        } else if n == crate::cairn::GLEAN || n == crate::cairn::STOW {
+            return err(EFAULT);
         }
     }
     dispatch(n, a0, a1, a2)
@@ -697,8 +794,8 @@ fn house_smoor_enter() -> ! {
 #[cfg(feature = "house-test")]
 pub fn self_test() {
     // Direct: yield ok, unknown refuses, wrong fd refuses, spawn null
-    // refuses. A missing name is `-ENODEV` (no cairn) or `-ENOENT` (cairn
-    // packed, no such spark) — never success, never `-EAGAIN`.
+    // refuses. A hand-place name is `-EPERM` (a leaf is not a program),
+    // never success, never `-EAGAIN`.
     let mut fail = 0u64;
     if dispatch(YIELD, 0, 0, 0) != 0 {
         fail = 1;
@@ -717,7 +814,7 @@ pub fn self_test() {
     }
     let ghost = b"x\0";
     let g = dispatch(SPAWN, ghost.as_ptr() as u64, 0, 0);
-    if g != err(ENODEV) && g != err(ENOENT) {
+    if g != err(EPERM) {
         fail = 13;
     }
     // Real gate: `int 0xE0` yield must return 0 in rax.
@@ -892,6 +989,11 @@ pub fn enter_user_in(entry: u64, ustack_top: u64, cr3: u64) -> ! {
 
 #[cfg(any(feature = "ring3-test", feature = "tale-test"))]
 static mut USTACK: [u8; 16384] = [0; 16384];
+
+#[cfg(feature = "tale-test")]
+pub fn user_stack() -> (u64, u64) {
+    (core::ptr::addr_of!(USTACK) as u64, 16384)
+}
 
 #[cfg(any(feature = "ring3-test", feature = "tale-test"))]
 pub fn enter_user(entry: u64) -> ! {

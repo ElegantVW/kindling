@@ -161,6 +161,23 @@ make steel >/dev/null
 python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
   --kernel kernel/kernel.fw.bin --out kindling.img
 
+echo "---- swarm ----"
+nasm -f bin -o spark/swarm.bin spark/swarm.asm
+nasm -f bin -o spark/splanc.bin spark/splanc.asm
+make -C kernel swarm-bin
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.swarm.bin --out kindling-swarm.img \
+  --spark swarm=spark/swarm.bin --spark wasp=spark/splanc.bin \
+  --spark moth=spark/splanc.bin \
+  --bad-spark wasp --lie-spark moth
+got=$(timeout --foreground --signal=KILL 3 "$QEMU" -M pc -m 256M \
+  -bios "$FW" -drive if=ide,format=raw,file=kindling-swarm.img \
+  -display none -serial stdio -no-reboot -no-shutdown 2>/dev/null | tr -d '\r' || true)
+printf '%s\n' "$got" | python3 scripts/check-swarm.py
+make steel >/dev/null
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.fw.bin --out kindling.img
+
 echo "---- spawn ----"
 nasm -f bin -o spark/wick.bin spark/wick.asm
 nasm -f bin -o spark/ember.bin spark/ember.asm

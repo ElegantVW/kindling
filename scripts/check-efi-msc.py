@@ -20,6 +20,8 @@ import sys
 import time
 from pathlib import Path
 
+import mkimg
+
 ROOT = Path(__file__).resolve().parents[1]
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 ESP = ROOT / "esp"
@@ -210,8 +212,9 @@ def main() -> int:
         ["nasm", "-f", "bin", "-o", str(ROOT / "spark" / "leaf.bin"), str(ROOT / "spark" / "leaf.asm")],
         cwd=ROOT,
     )
-    spark = (ROOT / "spark" / "leaf.bin").read_bytes()
-    if not spark or len(spark) > 512:
+    raw = (ROOT / "spark" / "leaf.bin").read_bytes()
+    spark = raw + mkimg.spark_mark(b"leaf", raw)
+    if not raw or len(spark) > 512:
         print("FAIL efi-msc (leaf spark empty or bigger than one cluster)", file=sys.stderr)
         return 1
     cairn_blob = ROOT / "spark" / "cairn-ingle.bin"

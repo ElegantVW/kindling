@@ -53,6 +53,11 @@ tale-bin:
 		$(CARGO) build --target $(RUST_TARGET) --bin fae-kernel-fw --features fw-link,house-test,tale-test --profile $(RUST_PROFILE)
 	$(OBJCOPY) -O binary $(NONE_DIR)/fae-kernel-fw kernel.tale.bin
 
+swarm-bin:
+	RUSTFLAGS="-C relocation-model=static" \
+		$(CARGO) build --target $(RUST_TARGET) --bin fae-kernel-fw --features fw-link,house-test,swarm-test --profile $(RUST_PROFILE)
+	$(OBJCOPY) -O binary $(NONE_DIR)/fae-kernel-fw kernel.swarm.bin
+
 spawn-bin:
 	RUSTFLAGS="-C relocation-model=static" \
 		$(CARGO) build --target $(RUST_TARGET) --bin fae-kernel-fw --features fw-link,house-test,spawn-test --profile $(RUST_PROFILE)
@@ -87,4 +92,4 @@ efi-tale:
 
 clean:
 	$(CARGO) clean
-	rm -f kernel kernel.fw.bin kernel.trap.bin kernel.house.bin kernel.ring3.bin kernel.reclaim.bin kernel.tale.bin kernel.spawn.bin kernel.ingle.bin kernel.leaf.bin kernel.gleam.bin BOOTX64.EFI BOOTX64.LEAF.EFI BOOTX64.TALE.EFI
+	rm -f kernel kernel.fw.bin kernel.trap.bin kernel.house.bin kernel.ring3.bin kernel.reclaim.bin kernel.tale.bin kernel.swarm.bin kernel.spawn.bin kernel.ingle.bin kernel.leaf.bin kernel.gleam.bin BOOTX64.EFI BOOTX64.LEAF.EFI BOOTX64.TALE.EFI

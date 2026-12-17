@@ -297,12 +297,23 @@ unsafe extern "C" fn after_cup() -> ! {
         not(feature = "spawn-test"),
         not(feature = "ingle-test"),
         not(feature = "leaf-test"),
-        not(feature = "gleam-test")
+        not(feature = "gleam-test"),
+        not(feature = "swarm-test")
     ))]
     crate::cairn::run_tale(unsafe { core::ptr::addr_of!(CUP_TOP).read() });
     #[cfg(all(
+        feature = "swarm-test",
+        not(feature = "tale-test"),
+        not(feature = "spawn-test"),
+        not(feature = "ingle-test"),
+        not(feature = "leaf-test"),
+        not(feature = "gleam-test")
+    ))]
+    crate::cairn::run_swarm(unsafe { core::ptr::addr_of!(CUP_TOP).read() });
+    #[cfg(all(
         feature = "ring3-test",
         not(feature = "tale-test"),
+        not(feature = "swarm-test"),
         not(feature = "spawn-test"),
         not(feature = "ingle-test"),
         not(feature = "leaf-test"),
@@ -312,6 +323,7 @@ unsafe extern "C" fn after_cup() -> ! {
     #[cfg(not(any(
         feature = "ring3-test",
         feature = "tale-test",
+        feature = "swarm-test",
         feature = "spawn-test",
         feature = "ingle-test",
         feature = "leaf-test",

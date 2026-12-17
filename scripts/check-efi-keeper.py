@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import kindlog
+import mkimg
 
 ROOT = Path(__file__).resolve().parents[1]
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
@@ -694,7 +695,8 @@ def main() -> int:
         ["nasm", "-f", "bin", "-o", str(ROOT / "spark" / "keeper.bin"), str(ROOT / "spark" / "keeper.asm")],
         cwd=ROOT,
     )
-    spark = (ROOT / "spark" / "keeper.bin").read_bytes()
+    raw = (ROOT / "spark" / "keeper.bin").read_bytes()
+    spark = raw + mkimg.spark_mark(b"keeper", raw)
     if not spark or len(spark) > 8192:
         print("FAIL efi-keeper (keeper spark empty or too big)", file=sys.stderr)
         return 1

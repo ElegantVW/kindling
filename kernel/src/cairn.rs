@@ -17,6 +17,9 @@ const MAX_SECTORS: u32 = 1024;
 const MAX_LEAVES: u32 = 256;
 const MAX_DATA: u64 = 1 << 20;
 
+const SPARK_TAG: u64 = 32;
+const SPARK_KEY: &[u8] = include_bytes!("../spark.key");
+
 const EPERM: u64 = 1;
 const ENOENT: u64 = 2;
 const EIO: u64 = 5;
@@ -29,6 +32,65 @@ fn err(n: u64) -> u64 {
 
 fn align_up(x: u64, a: u64) -> u64 {
     (x + a - 1) & !(a - 1)
+}
+
+fn record_end(kind: u32, xe: u64) -> u64 {
+    if kind == 1 {
+        xe + 4 + SPARK_TAG
+    } else {
+        xe + 4
+    }
+}
+
+/// HMAC-SHA256 over the name and the bytes. The key is the kernel's, not the cairn's.
+fn spark_tag(name: &[u8], data: u64, len: u64) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    let mut i = 0usize;
+    while i < SPARK_KEY.len() && i < 64 {
+        k[i] = SPARK_KEY[i];
+        i += 1;
+    }
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    i = 0;
+    while i < 64 {
+        ipad[i] = k[i] ^ 0x36;
+        opad[i] = k[i] ^ 0x5c;
+        i += 1;
+    }
+    let mut inner = crate::sha256::Hasher::new();
+    inner.update(&ipad);
+    inner.update(b"kindling-spark");
+    inner.update(name);
+    inner.update(&[0]);
+    let mut chunk = [0u8; 64];
+    let mut off = 0u64;
+    while off < len {
+        let n = ((len - off) as usize).min(64);
+        let mut j = 0usize;
+        while j < n {
+            chunk[j] = unsafe { ((data + off + j as u64) as *const u8).read_volatile() };
+            j += 1;
+        }
+        inner.update(&chunk[..n]);
+        off += n as u64;
+    }
+    let ih = inner.finish();
+    let mut outer = crate::sha256::Hasher::new();
+    outer.update(&opad);
+    outer.update(&ih);
+    outer.finish()
+}
+
+fn tag_matches(tag: &[u8; 32], at: u64) -> bool {
+    let mut diff = 0u8;
+    let mut i = 0usize;
+    while i < 32 {
+        let b = unsafe { ((at + i as u64) as *const u8).read_volatile() };
+        diff |= b ^ tag[i];
+        i += 1;
+    }
+    diff == 0
 }
 
 struct Cairn {
@@ -167,7 +229,8 @@ fn find(c: &Cairn, name: &[u8], kind_want: u32) -> Result<(u64, u64), u64> {
         }
         let da = de + 4;
         let xe = align_up(da + dl, 4);
-        if xe + 4 > c.len {
+        let end = record_end(kind, xe);
+        if end > c.len {
             return Err(EIO);
         }
         if kind == kind_want && nl == name.len() as u64 {
@@ -188,12 +251,74 @@ fn find(c: &Cairn, name: &[u8], kind_want: u32) -> Result<(u64, u64), u64> {
                 if x != read_u32_at(c.base, xe) {
                     return Err(EIO);
                 }
+                if kind == 1 {
+                    let mut nm = [0u8; 64];
+                    for i in 0..nl {
+                        nm[i as usize] = read_u8_at(c.base, off + 5 + i);
+                    }
+                    let tag = spark_tag(&nm[..nl as usize], c.base + da, dl);
+                    if !tag_matches(&tag, c.base + xe + 4) {
+                        return Err(EPERM);
+                    }
+                }
                 return Ok((c.base + da, dl));
             }
         }
-        off = xe + 4;
+        off = end;
     }
     Err(ENOENT)
+}
+
+/// A kind-1 record of this name, even when its xor is wrong.
+/// A bad checksum must not fall through and become a hand leaf.
+fn kind_present(c: &Cairn, name: &[u8], kind_want: u32) -> bool {
+    let n = read_u32_at(c.base, 8);
+    let mut off = 12u64;
+    for _ in 0..n {
+        if off + 8 > c.len {
+            return false;
+        }
+        let kind = read_u32_at(c.base, off);
+        let nl = read_u8_at(c.base, off + 4) as u64;
+        if nl == 0 || nl > 64 {
+            return false;
+        }
+        let de = align_up(off + 5 + nl, 4);
+        if de + 4 > c.len {
+            return false;
+        }
+        let dl = read_u32_at(c.base, de) as u64;
+        if dl > MAX_DATA {
+            return false;
+        }
+        let da = de + 4;
+        let xe = align_up(da + dl, 4);
+        let end = record_end(kind, xe);
+        if end > c.len {
+            return false;
+        }
+        if kind == kind_want && nl == name.len() as u64 {
+            let mut same = true;
+            for i in 0..nl {
+                if read_u8_at(c.base, off + 5 + i) != name[i as usize] {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return true;
+            }
+        }
+        off = end;
+    }
+    false
+}
+
+pub fn is_kindled(name: &[u8]) -> bool {
+    let Some(c) = open() else {
+        return false;
+    };
+    kind_present(&c, name, 1)
 }
 
 /// Read a NUL-terminated leaf name (≤64, plain ascii, no `/`).
@@ -658,7 +783,13 @@ fn copy_out(src: u64, len: u64) -> Option<u64> {
 fn kindle_bytes(src: u64, len: u64, name: &[u8]) -> u64 {
     match load_spark(src, len) {
         Ok(realm) => {
-            crate::house::note_child(name);
+            crate::house::note_child_image(
+                name,
+                realm.va,
+                realm.spark_len,
+                realm.cup_base,
+                crate::mm::STACK_MANA,
+            );
             crate::house::kindle(realm);
             0
         }
@@ -674,7 +805,7 @@ fn spawn_volume(name: &[u8], had_cairn: bool) -> u64 {
     if (n as i64) < 0 {
         return n;
     }
-    if n == 0 || n > SPARK_ELF_MAX {
+    if n <= SPARK_TAG || n > SPARK_ELF_MAX + SPARK_TAG {
         return err(EPERM);
     }
     let Some(tmp) = take_pages(n) else {
@@ -688,7 +819,13 @@ fn spawn_volume(name: &[u8], had_cairn: bool) -> u64 {
         }
         return err(EIO);
     }
-    let realm = match load_spark(tmp, n) {
+    let body = n - SPARK_TAG;
+    let tag = spark_tag(name, tmp, body);
+    if !tag_matches(&tag, tmp + body) {
+        crate::mm::release_run(tmp, n);
+        return err(EPERM);
+    }
+    let realm = match load_spark(tmp, body) {
         Ok(r) => r,
         Err(e) => {
             crate::mm::release_run(tmp, n);
@@ -696,7 +833,13 @@ fn spawn_volume(name: &[u8], had_cairn: bool) -> u64 {
         }
     };
     crate::mm::release_run(tmp, n);
-    crate::house::note_child(name);
+    crate::house::note_child_image(
+        name,
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
     crate::house::kindle(realm);
     0
 }
@@ -717,10 +860,13 @@ pub fn spawn(name_ptr: u64) -> u64 {
         return err(EAGAIN);
     }
     let nm = &name[..nl];
+    if !crate::house::may_spawn(nm) {
+        return err(EPERM);
+    }
     match open() {
         Some(c) => match find(&c, nm, 1) {
             Ok((src, len)) => kindle_bytes(src, len, nm),
-            Err(e) if e == EIO => err(EIO),
+            Err(e) if e == EIO || e == EPERM => err(e),
             Err(_) => spawn_volume(nm, true),
         },
         None => spawn_volume(nm, false),
@@ -746,7 +892,13 @@ pub fn run_spawn(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: spawn ok\n");
-    crate::house::note_spark(b"ember");
+    crate::house::note_image(
+        b"ember",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -769,7 +921,13 @@ pub fn run_leaf(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: leaf ok\n");
-    crate::house::note_spark(b"leaf");
+    crate::house::note_image(
+        b"leaf",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -792,7 +950,13 @@ pub fn run_ingle(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: ingle ok\n");
-    crate::house::note_spark(b"ingle");
+    crate::house::note_image(
+        b"ingle",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -806,7 +970,13 @@ pub fn light_ingle(cup_top: u64) -> ! {
         && let Ok(realm) = load_spark(src, len)
     {
         serial_print("kindling: ingle ok\n");
-        crate::house::note_spark(b"ingle");
+        crate::house::note_image(
+        b"ingle",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
         crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
     }
     serial_print("kindling: no ingle\n");
@@ -834,7 +1004,50 @@ pub fn run_gleam(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: gleam ok\n");
-    crate::house::note_spark(b"gleam");
+    crate::house::note_image(
+        b"gleam",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
+    crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
+}
+
+/// Hostile spark, named `pixie` on purpose. Proves a Grove name grants no
+/// leaves, a kernel pointer is refused, and a hand leaf cannot be spawned.
+/// `wasp` on the same cairn has a wrong record xor and must stay kindled.
+#[cfg(feature = "swarm-test")]
+pub fn run_swarm(cup_top: u64) -> ! {
+    crate::gdt::set_kernel_stack(cup_top);
+    let (src, len) = {
+        let Some(c) = open() else {
+            serial_print("kindling: swarm FAIL no-cairn\n");
+            hcf();
+        };
+        match find(&c, b"swarm", 1) {
+            Ok(v) => v,
+            Err(_) => {
+                serial_print("kindling: swarm FAIL no-spark\n");
+                hcf();
+            }
+        }
+    };
+    let realm = match load_spark(src, len) {
+        Ok(r) => r,
+        Err(_) => {
+            serial_print("kindling: swarm FAIL load\n");
+            hcf();
+        }
+    };
+    serial_print("kindling: swarm ok\n");
+    crate::house::note_image(
+        b"pixie",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -887,6 +1100,7 @@ pub fn run_tale(cup_top: u64) -> ! {
         i += 1;
     }
     serial_print("kindling: tale ok\n");
-    crate::house::note_spark(b"tale");
+    let (cup, cup_len) = crate::house::user_stack();
+    crate::house::note_image(b"tale", dst, len, cup, cup_len);
     crate::house::enter_user(dst);
 }
