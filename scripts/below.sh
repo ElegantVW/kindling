@@ -204,6 +204,13 @@ got=$(timeout --foreground --signal=KILL 8 "$QEMU" -M pc -m 256M \
   -bios "$FW" -drive if=ide,format=raw,file=kindling-sched.img \
   -display none -serial stdio -no-reboot -no-shutdown 2>/dev/null | tr -d '\r' || true)
 printf '%s\n' "$got" | python3 scripts/check-sched.py
+got=$(timeout --foreground --signal=KILL 8 "$QEMU" -M pc -smp 4 -m 256M \
+  -bios "$FW" -drive if=ide,format=raw,file=kindling-sched.img \
+  -display none -serial stdio -no-reboot -no-shutdown 2>/dev/null | tr -d '\r' || true)
+case "$got" in
+  *'kindling: cores 4'*) echo "ok   cores" ;;
+  *) echo "FAIL cores"; printf '%s\n' "$got" | tail -15; exit 1 ;;
+esac
 make steel >/dev/null
 python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
   --kernel kernel/kernel.fw.bin --out kindling.img

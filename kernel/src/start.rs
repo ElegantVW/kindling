@@ -182,6 +182,7 @@ unsafe extern "C" fn after_cup() -> ! {
     // reads it. Unconditional — harmless on images that never sleep.
     crate::timer::wire();
     crate::timer::arm();
+    crate::sched::boot_cpus();
     crate::glass::map_and_show();
     if let Some((addr, pitch, _, _)) = crate::glass::fb_info() {
         serial_print("kindling: gop 0x");

@@ -369,6 +369,16 @@ extern "sysv64" fn trap_named(n: u64, rpl: u64) -> ! {
     hcf();
 }
 
+pub fn load() {
+    unsafe {
+        let ptr = IdtPtr {
+            limit: (size_of::<[IdtEntry; 256]>() - 1) as u16,
+            base: core::ptr::addr_of!(IDT) as u64,
+        };
+        asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
+    }
+}
+
 pub fn install() {
     let s = stubs();
     unsafe {

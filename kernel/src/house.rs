@@ -465,7 +465,7 @@ fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
         crate::cairn::GLEAN | crate::cairn::STOW => {
             user_ok(a0, 65) && user_ok(a1, a2) && user_leaf_ok(n, a0)
         }
-        SPAWN => user_ok(a0, 65),
+        SPAWN | 17 => user_ok(a0, 65),
         ROLL => user_ok(a0, a1),
         ENLIST => user_ok(a0, 32) && user_ok(a1, 64) && user_ok(a2, 64),
         CHOOSE | DISMISS => user_ok(a0, 32) && user_ok(a1, 64),
@@ -490,6 +490,19 @@ fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
     match n {
         YIELD => {
+            if !parent_running() {
+                if let Some(realm) = crate::sched::take_other() {
+                    crate::house::note_child_image(
+                        b"task",
+                        realm.va,
+                        realm.spark_len,
+                        realm.cup_base,
+                        crate::mm::STACK_MANA,
+                    );
+                    kindle(realm);
+                    return 0;
+                }
+            }
             if child_running() || parent_running() {
                 unsafe { addr_of_mut!(SWITCH).write_volatile(SWITCH_YIELD) };
             }
@@ -507,8 +520,12 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
                 0
             } else if light_live() {
                 let realm = take_child();
+                crate::sched::finish(realm.entry, a0);
                 crate::mm::drop_spark(&realm);
                 clear_park();
+                if !crate::sched::bsp() {
+                    crate::sched::ap_continue();
+                }
                 if parent_gone() {
                     speak_exit(a0);
                     hcf();
@@ -546,6 +563,7 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
         crate::cairn::GLEAN => crate::cairn::glean(a0, a1, a2),
         crate::cairn::STOW => crate::cairn::stow(a0, a1, a2),
         SPAWN => crate::cairn::spawn(a0),
+        17 => crate::cairn::wait(a0),
         ROLL => crate::book::roll(a0, a1),
         ENLIST => crate::book::enlist(a0, a1, a2),
         CHOOSE => crate::book::choose(a0, a1),
@@ -838,8 +856,12 @@ fn take_child() -> SparkRealm {
 pub fn guest_went_out() -> ! {
     if child_running() {
         let realm = take_child();
+        crate::sched::finish(realm.entry, err(EIO));
         crate::mm::drop_spark(&realm);
         clear_park();
+        if !crate::sched::bsp() {
+            crate::sched::ap_continue();
+        }
         if parent_gone() {
             hcf();
         }

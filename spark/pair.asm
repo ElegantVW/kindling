@@ -11,6 +11,8 @@ start:
         int     0xE0
         test    rax, rax
         jnz     bad
+        mov     rax, 0
+        int     0xE0
         mov     rax, 2
         mov     rdi, 1
         lea     rsi, [rel line]

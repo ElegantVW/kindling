@@ -870,17 +870,7 @@ fn copy_out(src: u64, len: u64) -> Option<u64> {
 
 fn kindle_bytes(src: u64, len: u64, name: &[u8]) -> u64 {
     match load_spark(src, len) {
-        Ok(realm) => {
-            crate::house::note_child_image(
-                name,
-                realm.va,
-                realm.spark_len,
-                realm.cup_base,
-                crate::mm::STACK_MANA,
-            );
-            crate::house::kindle(realm);
-            0
-        }
+        Ok(realm) => crate::sched::admit(name, realm),
         Err(e) => err(e),
     }
 }
@@ -921,15 +911,32 @@ fn spawn_volume(name: &[u8], had_cairn: bool) -> u64 {
         }
     };
     crate::mm::release_run(tmp, n);
-    crate::house::note_child_image(
-        name,
-        realm.va,
-        realm.spark_len,
-        realm.cup_base,
-        crate::mm::STACK_MANA,
-    );
-    crate::house::kindle(realm);
-    0
+    crate::sched::admit(name, realm)
+}
+
+/// House call 17. Run `name` until it exits. Returns its last word.
+/// Other programs on the list still get the machine while this one runs.
+pub fn wait(name_ptr: u64) -> u64 {
+    let (name, nl) = match take_name(name_ptr) {
+        Ok(v) => v,
+        Err(e) => return err(e),
+    };
+    let nm = &name[..nl];
+    if let Some(word) = crate::sched::reap(nm) {
+        return word;
+    }
+    if let Some(realm) = crate::sched::take_named(nm) {
+        crate::house::note_child_image(
+            nm,
+            realm.va,
+            realm.spark_len,
+            realm.cup_base,
+            crate::mm::STACK_MANA,
+        );
+        crate::house::kindle(realm);
+        return 0;
+    }
+    err(ENOENT)
 }
 
 /// House call 5: named spark onto private pages, own cup, own CR3.
@@ -944,9 +951,6 @@ pub fn spawn(name_ptr: u64) -> u64 {
         Ok(v) => v,
         Err(e) => return err(e),
     };
-    if crate::house::light_live() {
-        return err(EAGAIN);
-    }
     let nm = &name[..nl];
     if !crate::house::may_spawn(nm) {
         return err(EPERM);

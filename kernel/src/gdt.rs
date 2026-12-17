@@ -12,6 +12,7 @@ struct GdtPtr {
 
 // TSS as bytes (RSP0 sits at offset 4 — repr(C) would pad it).
 static mut TSS: [u8; 104] = [0; 104];
+static mut AP_TSS: [[u8; 104]; 15] = [[0; 104]; 15];
 static mut DF_STACK: [u8; 8192] = [0; 8192];
 
 fn tss_write64(off: usize, v: u64) {
@@ -45,7 +46,7 @@ fn tss_desc(base: u64, limit: u32) -> (u64, u64) {
     (lo, hi)
 }
 
-static mut GDT: [u64; 7] = [
+static mut GDT: [u64; 37] = [
     0,
     0x00AF_9A00_0000_FFFF, // 0x08 64-bit kernel code
     0x00AF_9200_0000_FFFF, // 0x10 64-bit kernel data
@@ -53,6 +54,7 @@ static mut GDT: [u64; 7] = [
     0x00AF_F200_0000_FFFF, // 0x20 64-bit user data (DPL 3)
     0,                     // 0x28 TSS low (filled at install)
     0,                     // 0x30 TSS high (filled at install)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 #[allow(dead_code)]
@@ -91,7 +93,7 @@ pub fn install() {
         (*gdt)[5] = lo;
         (*gdt)[6] = hi;
         let ptr = GdtPtr {
-            limit: 55,
+            limit: (core::mem::size_of_val(&*gdt) - 1) as u16,
             base: core::ptr::addr_of!(GDT) as u64,
         };
         asm!("lgdt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
@@ -116,4 +118,36 @@ pub fn install() {
         );
         asm!("ltr ax", in("ax") TSS_SEL, options(nostack, preserves_flags));
     }
+}
+
+/// A core other than the boot core. `index` is 0..15. Returns the TSS selector.
+pub fn adopt_cpu(index: usize, rsp0: u64) -> u16 {
+    assert!(index < 15);
+    unsafe {
+        let tss = core::ptr::addr_of_mut!(AP_TSS[index]);
+        let bytes = tss.cast::<u8>();
+        let rsp = rsp0.to_le_bytes();
+        let mut i = 0usize;
+        while i < 8 {
+            bytes.add(4 + i).write(rsp[i]);
+            i += 1;
+        }
+        let iomap: u16 = 104;
+        let io = iomap.to_le_bytes();
+        bytes.add(102).write(io[0]);
+        bytes.add(103).write(io[1]);
+        let (lo, hi) = tss_desc(tss as u64, 103);
+        let gdt_i = 7 + index * 2;
+        let gdt = core::ptr::addr_of_mut!(GDT);
+        (*gdt)[gdt_i] = lo;
+        (*gdt)[gdt_i + 1] = hi;
+        (gdt_i * 8) as u16
+    }
+}
+
+pub fn gdt_ptr() -> (u16, u64) {
+    (
+        (core::mem::size_of::<[u64; 37]>() - 1) as u16,
+        core::ptr::addr_of!(GDT) as u64,
+    )
 }

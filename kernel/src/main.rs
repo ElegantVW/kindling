@@ -14,6 +14,7 @@ mod kbd;
 mod kindlog;
 mod mm;
 mod pci;
+mod sched;
 mod sha256;
 mod start;
 mod store;

@@ -26,6 +26,9 @@ start:
         int     0xE0
         test    rax, rax
         js      .nokeeper               ; miss is quiet
+        mov     rax, 17                 ; wait until keeper smoors
+        lea     rdi, [rel keepername]
+        int     0xE0
         test    rax, rax
         jnz     .fail                   ; last word != 0 — no fire
 .nokeeper:
@@ -93,6 +96,9 @@ start:
         int     0xE0
         test    rax, rax
         js      .nogleam                ; miss is quiet
+        mov     rax, 17
+        lea     rdi, [rel gleamname]
+        int     0xE0
         test    rax, rax
         jnz     .fail                   ; last word != 0 — flush missed
 .nogleam:
@@ -101,6 +107,9 @@ start:
         int     0xE0
         test    rax, rax
         js      .nobud                  ; miss is quiet
+        mov     rax, 17
+        lea     rdi, [rel budname]
+        int     0xE0
         test    rax, rax
         jnz     .fail                   ; last word != 0 — grow missed
 .nobud:
@@ -109,10 +118,18 @@ start:
         int     0xE0
         test    rax, rax
         js      .nopane                 ; miss is quiet
+        mov     rax, 17
+        lea     rdi, [rel panename]
+        int     0xE0
         test    rax, rax
         jnz     .fail                   ; last word != 0 — pane missed
 .nopane:
         mov     rax, 5                  ; spawn "leaf"
+        lea     rdi, [rel leafname]
+        int     0xE0
+        test    rax, rax
+        js      .waitq
+        mov     rax, 17
         lea     rdi, [rel leafname]
         int     0xE0
         test    rax, rax

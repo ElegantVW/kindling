@@ -255,6 +255,10 @@ pub fn canary_ok(base: u64) -> bool {
     unsafe { (base as *const u64).read_volatile() == CANARY }
 }
 
+pub fn kernel_cr3() -> u64 {
+    unsafe { core::ptr::addr_of!(KERNEL_CR3).read() }
+}
+
 pub fn well_mib(ram_end: u64) -> u64 {
     ram_end / (1024 * 1024)
 }

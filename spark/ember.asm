@@ -14,7 +14,10 @@ start:
         int     0xE0
         test    rax, rax
         js      .splanc_miss
-        jmp     .fail                   ; a last word from splanc is a lie
+        mov     rax, 17
+        lea     rdi, [rel splancname]
+        int     0xE0
+        jmp     .fail                   ; a started splanc is a miss
 
 .splanc_miss:
         cmp     rax, -2                 ; -ENOENT: not in this cairn
@@ -25,6 +28,11 @@ start:
 
 .wick:
         mov     rax, 5                  ; spawn "wick"
+        lea     rdi, [rel wickname]
+        int     0xE0
+        test    rax, rax
+        js      .fail
+        mov     rax, 17
         lea     rdi, [rel wickname]
         int     0xE0
         test    rax, rax
