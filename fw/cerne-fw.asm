@@ -334,6 +334,9 @@ cmos_ram:
         movzx   ebx, bx
         shl     ebx, 16
         add     eax, ebx
+        jnc     .sumok
+        mov     eax, 0xC0000000
+.sumok:
         cmp     eax, 16 * 1024 * 1024
         jne     .store
         mov     al, 0x30
@@ -449,6 +452,7 @@ a20_fast:
         test    al, 2
         jnz     .on
         or      al, 2
+        and     al, 0xFE
         out     0x92, al
 .on:
         ret

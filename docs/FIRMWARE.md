@@ -58,15 +58,16 @@ checksum — it is a side flag, not a region.
 
 - **0–2 MiB:** 4 KiB pages. `0xA0000–0xFFFFF` present with PCD+PWT (hole / ROM / VGA).
 - **2 MiB–ram_end:** 2 MiB pages, across `PDPT[0..2]` (cap 3 GiB). `PDPT[3]` free.
-- `ram_end` is a 32-bit sum: 16 MiB plus CMOS `0x34`/`0x35` as a count of 64 KiB blocks. Counts 65280..65311 wrap that sum below 2 MiB, the 2 MiB pages are skipped, and the loader's store to `0x200000` page-faults. CMOS `0x5b`–`0x5d` (memory above 4 GiB) is never read.
+- `ram_end` is a 32-bit sum: 16 MiB plus CMOS `0x34`/`0x35` as a count of 64 KiB blocks. A sum that overflows saturates at 3 GiB instead of wrapping below 2 MiB. CMOS `0x5b`–`0x5d` (memory above 4 GiB) is never read.
 - VGA plane 2: 8×16 ASCII (`fw/font8x16.bin`, flint via `scripts/mkfont.py`).
   Readback miss prints `cerne-fw: no font` (happy serial stays quiet).
   Attribute controller 0–15 is identity so DAC index 13 is Lilac.
 
 ## A20
 
-`a20_fast` reads port `0x92`, sets bit 1, and writes bit 0 (system reset) back
-as read. There is no wrap test. The cairn at `0x100000` is the address that
+`a20_fast` reads port `0x92`. When bit 1 is already set it leaves the port
+alone. Otherwise it sets bit 1, clears bit 0 (system reset), and writes that
+byte. There is no wrap test. The cairn at `0x100000` is the address that
 depends on A20. The kernel slot at `0x200000` has bit 20 clear.
 
 ## Loader (`ld/cerne-ld.asm`)
@@ -95,7 +96,7 @@ the house line.
 | 0 | u32 | `'KMAP'` (`0x50414D4B`) |
 | 4 | u32 | checksum = `kernel_lba xor kernel_sectors xor kernel_xor xor 'KMAP'` |
 | 8 | u32 | `kernel_lba` |
-| 12 | u32 | `kernel_sectors`. Zero passes the checksum, skips the load, and the XOR walk runs until it leaves the map and the firmware trap halts. The load is not capped against the 3 GiB map. |
+| 12 | u32 | `kernel_sectors`. Zero is a bad sum: the loader does not walk off the map. The load is not capped against the 3 GiB map. A cairn longer than 2048 sectors is refused before it can cover the kernel at `0x200000`. |
 | 16 | u32 | `kernel_xor` — XOR of every dword of the sector-padded kernel |
 
 Written by `scripts/mkimg.py`. `--bad` corrupts the checksum (gate G14),

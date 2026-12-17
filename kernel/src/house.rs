@@ -3,6 +3,7 @@
 
 use core::arch::asm;
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::mm::SparkRealm;
 #[cfg(feature = "house-test")]
@@ -174,11 +175,7 @@ fn user_ok(ptr: u64, len: u64) -> bool {
 }
 
 const NAME_CAP: usize = 64;
-
-static mut SPARK_NAME: [u8; NAME_CAP] = [0; NAME_CAP];
-static mut SPARK_NLEN: usize = 0;
-static mut PARENT_NAME: [u8; NAME_CAP] = [0; NAME_CAP];
-static mut PARENT_NLEN: usize = 0;
+const ID_CPUS: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -189,27 +186,58 @@ struct Bounds {
     cup_len: u64,
 }
 
-static mut CUR: Bounds = Bounds {
-    on: 0,
-    va: 0,
-    len: 0,
-    cup: 0,
-    cup_len: 0,
-};
-static mut PAR: Bounds = Bounds {
-    on: 0,
-    va: 0,
-    len: 0,
-    cup: 0,
-    cup_len: 0,
-};
-
-fn cur_bounds() -> Bounds {
-    unsafe { addr_of!(CUR).read() }
+#[derive(Clone, Copy)]
+struct Ident {
+    name: [u8; NAME_CAP],
+    nlen: usize,
+    parent: [u8; NAME_CAP],
+    parent_nlen: usize,
+    cur: Bounds,
+    par: Bounds,
+    realm: SparkRealm,
+    live: u8,
 }
 
-fn put_bounds(slot: *mut Bounds, b: Bounds) {
-    unsafe { slot.write(b) };
+const fn empty_bounds() -> Bounds {
+    Bounds {
+        on: 0,
+        va: 0,
+        len: 0,
+        cup: 0,
+        cup_len: 0,
+    }
+}
+
+const fn empty_ident() -> Ident {
+    Ident {
+        name: [0; NAME_CAP],
+        nlen: 0,
+        parent: [0; NAME_CAP],
+        parent_nlen: 0,
+        cur: empty_bounds(),
+        par: empty_bounds(),
+        realm: SparkRealm {
+            cr3: 0,
+            spark: 0,
+            va: 0,
+            cup_top: 0,
+            spark_len: 0,
+            cup_base: 0,
+            guard: 0,
+            entry: 0,
+        },
+        live: 0,
+    }
+}
+
+static mut IDENTS: [Ident; ID_CPUS] = [empty_ident(); ID_CPUS];
+
+fn ident() -> *mut Ident {
+    unsafe { addr_of_mut!(IDENTS).cast::<Ident>().add(crate::sched::cpu_index()) }
+}
+
+fn cur_bounds() -> Bounds {
+    unsafe { (*ident()).cur }
 }
 
 fn bounds_of(va: u64, len: u64, cup: u64, cup_len: u64) -> Bounds {
@@ -261,66 +289,110 @@ fn write_name(slot: *mut [u8; NAME_CAP], name: &[u8]) -> usize {
     n
 }
 
-/// The first spark. Clears any saved parent. `va` is the address the spark uses.
+/// The first spark on this core. Clears any saved parent. `va` is the address the spark uses.
 pub fn note_image(name: &[u8], va: u64, len: u64, cup: u64, cup_len: u64) {
     unsafe {
-        let n = write_name(addr_of_mut!(SPARK_NAME), name);
-        addr_of_mut!(SPARK_NLEN).write(n);
-        addr_of_mut!(PARENT_NLEN).write(0);
+        let id = ident();
+        let n = write_name(addr_of_mut!((*id).name), name);
+        (*id).nlen = n;
+        (*id).parent_nlen = 0;
+        (*id).par = empty_bounds();
+        (*id).cur = bounds_of(va, len, cup, cup_len);
+        (*id).live = 1;
     }
-    put_bounds(addr_of_mut!(PAR), Bounds { on: 0, va: 0, len: 0, cup: 0, cup_len: 0 });
-    put_bounds(addr_of_mut!(CUR), bounds_of(va, len, cup, cup_len));
 }
 
-/// A spawned spark. The current name and bounds come back when it smoors.
+/// This core is about to run `realm`. The name and the memory check belong to it alone.
+pub fn bind_spark(name: &[u8], realm: &SparkRealm) {
+    note_image(
+        name,
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
+    unsafe {
+        let id = ident();
+        (*id).realm = *realm;
+        (*id).live = 1;
+    }
+}
+
+fn bound_live() -> bool {
+    unsafe { (*ident()).live != 0 }
+}
+
+fn bound_realm() -> SparkRealm {
+    unsafe { (*ident()).realm }
+}
+
+fn clear_bound() {
+    unsafe { (*ident()).live = 0 }
+}
+
+/// A core that is not the hearth finished its spark. The hearth's chair stays put.
+fn ap_finished(word: u64) -> ! {
+    house_leave_lock();
+    if bound_live() {
+        let realm = bound_realm();
+        crate::sched::finish(realm.entry, word);
+        crate::mm::drop_spark(&realm);
+        clear_bound();
+    }
+    crate::sched::ap_continue();
+}
+
+/// A spawned spark on this core. The current name and bounds come back when it smoors.
 pub fn note_child_image(name: &[u8], va: u64, len: u64, cup: u64, cup_len: u64) {
     unsafe {
-        let parent = addr_of!(SPARK_NAME).read();
-        let pn = addr_of!(SPARK_NLEN).read();
-        addr_of_mut!(PARENT_NAME).write(parent);
-        addr_of_mut!(PARENT_NLEN).write(pn);
-        let n = write_name(addr_of_mut!(SPARK_NAME), name);
-        addr_of_mut!(SPARK_NLEN).write(n);
-        put_bounds(addr_of_mut!(PAR), addr_of!(CUR).read());
+        let id = ident();
+        let parent = (*id).name;
+        let pn = (*id).nlen;
+        (*id).parent = parent;
+        (*id).parent_nlen = pn;
+        let n = write_name(addr_of_mut!((*id).name), name);
+        (*id).nlen = n;
+        (*id).par = (*id).cur;
+        (*id).cur = bounds_of(va, len, cup, cup_len);
+        (*id).live = 1;
     }
-    put_bounds(addr_of_mut!(CUR), bounds_of(va, len, cup, cup_len));
 }
 
 fn restore_parent() {
     unsafe {
-        let parent = addr_of!(PARENT_NAME).read();
-        let pn = addr_of!(PARENT_NLEN).read();
-        addr_of_mut!(SPARK_NAME).write(parent);
-        addr_of_mut!(SPARK_NLEN).write(pn);
-        addr_of_mut!(PARENT_NLEN).write(0);
-        put_bounds(addr_of_mut!(CUR), addr_of!(PAR).read());
-        put_bounds(addr_of_mut!(PAR), Bounds { on: 0, va: 0, len: 0, cup: 0, cup_len: 0 });
+        let id = ident();
+        (*id).name = (*id).parent;
+        (*id).nlen = (*id).parent_nlen;
+        (*id).parent_nlen = 0;
+        (*id).cur = (*id).par;
+        (*id).par = empty_bounds();
     }
 }
 
 fn swap_identity() {
     unsafe {
-        let name = addr_of!(SPARK_NAME).read();
-        let nlen = addr_of!(SPARK_NLEN).read();
-        let parent = addr_of!(PARENT_NAME).read();
-        let pn = addr_of!(PARENT_NLEN).read();
-        addr_of_mut!(SPARK_NAME).write(parent);
-        addr_of_mut!(SPARK_NLEN).write(pn);
-        addr_of_mut!(PARENT_NAME).write(name);
-        addr_of_mut!(PARENT_NLEN).write(nlen);
-        let cur = addr_of!(CUR).read();
-        let par = addr_of!(PAR).read();
-        put_bounds(addr_of_mut!(CUR), par);
-        put_bounds(addr_of_mut!(PAR), cur);
+        let id = ident();
+        let name = (*id).name;
+        let nlen = (*id).nlen;
+        let parent = (*id).parent;
+        let pn = (*id).parent_nlen;
+        (*id).name = parent;
+        (*id).nlen = pn;
+        (*id).parent = name;
+        (*id).parent_nlen = nlen;
+        let cur = (*id).cur;
+        let par = (*id).par;
+        (*id).cur = par;
+        (*id).par = cur;
     }
 }
 
 fn spark_name() -> [u8; NAME_CAP] {
-    unsafe { addr_of!(SPARK_NAME).read() }
+    unsafe { (*ident()).name }
 }
 
 fn spark_nlen() -> usize {
-    unsafe { addr_of!(SPARK_NLEN).read() }
+    unsafe { (*ident()).nlen }
 }
 
 fn user_name(ptr: u64) -> ([u8; NAME_CAP], usize) {
@@ -490,16 +562,22 @@ fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
     match n {
         YIELD => {
+            // Another core keeps the spark it was given. Stealing here used to
+            // name that spark "task" and sit in the hearth's only spare chair.
+            if !crate::sched::bsp() {
+                return 0;
+            }
             if !parent_running() {
-                if let Some(realm) = crate::sched::take_other() {
+                if let Some(ready) = crate::sched::take_other() {
+                    let n = ready.nlen.min(NAME_CAP);
                     crate::house::note_child_image(
-                        b"task",
-                        realm.va,
-                        realm.spark_len,
-                        realm.cup_base,
+                        &ready.name[..n],
+                        ready.realm.va,
+                        ready.realm.spark_len,
+                        ready.realm.cup_base,
                         crate::mm::STACK_MANA,
                     );
-                    kindle(realm);
+                    kindle(ready.realm);
                     return 0;
                 }
             }
@@ -509,6 +587,9 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
             0
         }
         EXIT => {
+            if !crate::sched::bsp() {
+                ap_finished(a0);
+            }
             if parent_running() {
                 if parked_child() {
                     unsafe { addr_of_mut!(PARENT_GONE).write_volatile(1) };
@@ -520,7 +601,7 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
                 0
             } else if light_live() {
                 let realm = take_child();
-                crate::sched::finish(realm.entry, a0);
+                crate::sched::finish_delivered(realm.entry, a0);
                 crate::mm::drop_spark(&realm);
                 clear_park();
                 if !crate::sched::bsp() {
@@ -579,19 +660,64 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 /// C entry for the asm stub: `(n, a0, a1, a2) -> ret`.
 /// Asm stub shuffles into SysV (`rdi,rsi,rdx,rcx`). The UEFI target's
 /// `extern "C"` is win64, so this is pinned.
+static HOUSE_LOCK: AtomicBool = AtomicBool::new(false);
+static mut HOUSE_HELD: [u8; 16] = [0; 16];
+
+fn house_enter_lock() {
+    while HOUSE_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    unsafe { HOUSE_HELD[crate::sched::cpu_index()] = 1 }
+}
+
+fn house_leave_lock() {
+    let i = crate::sched::cpu_index();
+    unsafe {
+        if HOUSE_HELD[i] == 0 {
+            return;
+        }
+        HOUSE_HELD[i] = 0;
+    }
+    HOUSE_LOCK.store(false, Ordering::Release);
+}
+
+/// `wait` parks without holding the house lock, so the core that is running
+/// the program can still exit and write its last word.
+pub fn breathe() {
+    house_leave_lock();
+    let mut i = 0u32;
+    while i < 4096 {
+        core::hint::spin_loop();
+        i += 1;
+    }
+    house_enter_lock();
+}
+
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64, cs: u64) -> u64 {
-    if (cs & 3) == 3 {
+    let ring3 = (cs & 3) == 3;
+    if ring3 {
+        house_enter_lock();
+    }
+    let ret = if ring3 {
         if cur_bounds().on != 0 {
             let bad = user_args_ok(n, a0, a1, a2);
             if bad != 0 {
+                house_leave_lock();
                 return bad;
             }
         } else if n == crate::cairn::GLEAN || n == crate::cairn::STOW {
+            house_leave_lock();
             return err(EFAULT);
         }
+        dispatch(n, a0, a1, a2)
+    } else {
+        dispatch(n, a0, a1, a2)
+    };
+    if ring3 {
+        house_leave_lock();
     }
-    dispatch(n, a0, a1, a2)
+    ret
 }
 
 /// After `house_entry`: kindle a waiting spark, smoor into the Light, or
@@ -854,9 +980,12 @@ fn take_child() -> SparkRealm {
 /// Guest trap: pool the child and give the Light `-EIO`, or halt if no Light.
 /// Never returns.
 pub fn guest_went_out() -> ! {
+    if !crate::sched::bsp() {
+        ap_finished(err(EIO));
+    }
     if child_running() {
         let realm = take_child();
-        crate::sched::finish(realm.entry, err(EIO));
+        crate::sched::finish_delivered(realm.entry, err(EIO));
         crate::mm::drop_spark(&realm);
         clear_park();
         if !crate::sched::bsp() {

@@ -22,11 +22,6 @@ struct Slot {
     word: u64,
 }
 
-#[derive(Clone, Copy)]
-struct Local {
-    index: u64,
-}
-
 static LOCK: AtomicBool = AtomicBool::new(false);
 static ONLINE: AtomicU64 = AtomicU64::new(1);
 
@@ -47,7 +42,6 @@ static mut SLOTS_TAB: [Slot; SLOTS] = [Slot {
     word: 0,
 }; SLOTS];
 
-static mut LOCALS: [Local; CPUS] = [Local { index: 0 }; CPUS];
 static mut AP_STACKS: [[u8; 8192]; 15] = [[0; 8192]; 15];
 
 fn lock() {
@@ -71,7 +65,9 @@ pub fn admit(name: &[u8], realm: SparkRealm) -> u64 {
     let mut slot = None;
     let mut i = 0usize;
     while i < SLOTS {
-        if tab[i].state == EMPTY || tab[i].state == DEAD {
+        // A finished program keeps its chair until `wait` collects the word.
+        // Reusing it here threw that word away.
+        if tab[i].state == EMPTY {
             slot = Some(i);
             break;
         }
@@ -132,17 +128,64 @@ pub fn take_named(name: &[u8]) -> Option<SparkRealm> {
     None
 }
 
-/// Another queued program, if one is waiting.
-pub fn take_other() -> Option<SparkRealm> {
+/// A program another core is already running, or one still queued.
+pub fn busy(name: &[u8]) -> bool {
+    lock();
+    let tab = unsafe { &*core::ptr::addr_of!(SLOTS_TAB) };
+    let mut i = 0usize;
+    while i < SLOTS {
+        if (tab[i].state == RUNNABLE || tab[i].state == ON_CPU) && same(&tab[i], name) {
+            unlock();
+            return true;
+        }
+        i += 1;
+    }
+    unlock();
+    false
+}
+
+/// The hearth is about to receive `word` itself. Free the chair in the same
+/// breath, so a second `wait` cannot collect it too.
+pub fn finish_delivered(realm_entry: u64, _word: u64) {
+    lock();
+    let tab = unsafe { &mut *core::ptr::addr_of_mut!(SLOTS_TAB) };
+    let mut i = 0usize;
+    while i < SLOTS {
+        if tab[i].state == ON_CPU && tab[i].realm.entry == realm_entry {
+            tab[i].state = EMPTY;
+            tab[i].word = 0;
+            break;
+        }
+        i += 1;
+    }
+    unlock();
+}
+
+pub struct Ready {
+    pub nlen: usize,
+    pub name: [u8; 64],
+    pub realm: SparkRealm,
+}
+
+fn ready_of(slot: &Slot) -> Ready {
+    Ready {
+        nlen: slot.nlen as usize,
+        name: slot.name,
+        realm: slot.realm,
+    }
+}
+
+/// Another queued program, if one is waiting. The name is the one it was spawned as.
+pub fn take_other() -> Option<Ready> {
     lock();
     let tab = unsafe { &mut *core::ptr::addr_of_mut!(SLOTS_TAB) };
     let mut i = 0usize;
     while i < SLOTS {
         if tab[i].state == RUNNABLE {
             tab[i].state = ON_CPU;
-            let realm = tab[i].realm;
+            let ready = ready_of(&tab[i]);
             unlock();
-            return Some(realm);
+            return Some(ready);
         }
         i += 1;
     }
@@ -170,23 +213,26 @@ pub fn online() -> u64 {
     ONLINE.load(Ordering::Acquire)
 }
 
+/// Which core is executing. The task register survives a spark: each core
+/// loaded its own TSS, and a spark cannot change that. The GS base does not
+/// survive `enter_user_in`, so it is not the id.
 fn this_index() -> u64 {
-    let lo: u32;
-    let hi: u32;
+    let sel: u16;
     unsafe {
-        asm!(
-            "rdmsr",
-            in("ecx") 0xC000_0101u32,
-            out("eax") lo,
-            out("edx") hi,
-            options(nomem, nostack, preserves_flags)
-        );
+        asm!("str ax", out("ax") sel, options(nomem, nostack, preserves_flags));
     }
-    let gs = ((hi as u64) << 32) | (lo as u64);
-    if gs == 0 {
+    let sel = (sel as u64) & 0xFFF8;
+    // Boot core TSS is 0x28. Other cores start at GDT slot 7 (selector 0x38).
+    if sel < 0x38 {
         return 0;
     }
-    unsafe { (gs as *const Local).read().index }
+    let gdt_i = sel / 8;
+    gdt_i.saturating_sub(7) / 2 + 1
+}
+
+pub fn cpu_index() -> usize {
+    let i = this_index() as usize;
+    if i < CPUS { i } else { 0 }
 }
 
 pub fn bsp() -> bool {
@@ -197,16 +243,6 @@ pub fn bsp() -> bool {
 pub extern "sysv64" fn ap_main(id: u64) -> ! {
     let index = id as usize;
     if index > 0 && index < CPUS {
-        unsafe {
-            let local = core::ptr::addr_of!(LOCALS[index]) as u64;
-            asm!(
-                "wrmsr",
-                in("ecx") 0xC000_0101u32,
-                in("eax") local as u32,
-                in("edx") (local >> 32) as u32,
-                options(nomem, nostack, preserves_flags)
-            );
-        }
         let sel = crate::gdt::adopt_cpu(index - 1, ap_stack_top(index));
         let (limit, base) = crate::gdt::gdt_ptr();
         lidt_ltr(sel, base, limit);
@@ -241,8 +277,10 @@ fn lidt_ltr(sel: u16, gdt_base: u64, gdt_limit: u16) {
 
 pub fn ap_continue() -> ! {
     loop {
-        if let Some(realm) = take_other() {
-            crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
+        if let Some(ready) = take_other() {
+            let n = ready.nlen.min(64);
+            crate::house::bind_spark(&ready.name[..n], &ready.realm);
+            crate::house::enter_user_in(ready.realm.entry, ready.realm.cup_top, ready.realm.cr3);
         }
         unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
     }
@@ -251,16 +289,6 @@ pub fn ap_continue() -> ! {
 /// Start every other core. One core is a normal boot. QEMU's fw_cfg and an
 /// ACPI MADT are both accepted. A core that does not answer is left down.
 pub fn boot_cpus() {
-    unsafe {
-        let local = core::ptr::addr_of!(LOCALS[0]) as u64;
-        asm!(
-            "wrmsr",
-            in("ecx") 0xC000_0101u32,
-            in("eax") local as u32,
-            in("edx") (local >> 32) as u32,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
     let (count, ids) = cpu_ids();
     if count <= 1 {
         return;

@@ -51,6 +51,8 @@ kstart:
         ; --- the kernel, straight to 0x200000, CHUNK sectors at a time
         mov     r12d, [KMAP + 8]                ; next lba
         mov     r13d, [KMAP + 12]               ; sectors left
+        test    r13d, r13d
+        jz      .badsum                         ; zero walks off the map
         mov     r14d, CHUNK
         mov     rdi, KERNEL
 .load:
@@ -93,6 +95,8 @@ kstart:
         mov     eax, [KMAP + 20]                ; cairn_lba
         test    eax, eax
         jz      .guest                          ; none packed — honest
+        cmp     dword [KMAP + 24], 2048         ; 1 MiB ends at the kernel
+        ja      .noguest
         mov     r12d, eax                       ; next lba
         mov     r13d, [KMAP + 24]               ; sectors left
         mov     rdi, CAIRN

@@ -922,30 +922,36 @@ pub fn wait(name_ptr: u64) -> u64 {
         Err(e) => return err(e),
     };
     let nm = &name[..nl];
-    if let Some(word) = crate::sched::reap(nm) {
-        return word;
+    loop {
+        if let Some(word) = crate::sched::reap(nm) {
+            return word;
+        }
+        if let Some(realm) = crate::sched::take_named(nm) {
+            crate::house::note_child_image(
+                nm,
+                realm.va,
+                realm.spark_len,
+                realm.cup_base,
+                crate::mm::STACK_MANA,
+            );
+            crate::house::kindle(realm);
+            return 0;
+        }
+        if crate::sched::busy(nm) {
+            crate::house::breathe();
+            continue;
+        }
+        return err(ENOENT);
     }
-    if let Some(realm) = crate::sched::take_named(nm) {
-        crate::house::note_child_image(
-            nm,
-            realm.va,
-            realm.spark_len,
-            realm.cup_base,
-            crate::mm::STACK_MANA,
-        );
-        crate::house::kindle(realm);
-        return 0;
-    }
-    err(ENOENT)
 }
 
 /// House call 5: named spark onto private pages, own cup, own CR3.
 /// Cairn first (kind 1). If that name is missing (or there is no cairn) and
 /// a FAT volume is live, the volume's root by the same Gleam name. Raw
 /// `nasm -f bin` stays 64 KiB, identity-mapped. A Gleam ELF64 ET_EXEC (not
-/// a Linux ABI) may be 256 KiB, mapped at its own VA. Kindles; when it
-/// smoors, this call returns the last word in rax. One spark at a time —
-/// a live Light is `-EAGAIN`.
+/// a Linux ABI) may be 256 KiB, mapped at its own VA. Puts the program on
+/// the list and returns `0`. Eight open programs, and the next is `-EAGAIN`.
+/// `wait` collects the last word.
 pub fn spawn(name_ptr: u64) -> u64 {
     let (name, nl) = match take_name(name_ptr) {
         Ok(v) => v,
