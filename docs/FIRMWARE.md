@@ -58,23 +58,35 @@ checksum — it is a side flag, not a region.
 
 - **0–2 MiB:** 4 KiB pages. `0xA0000–0xFFFFF` present with PCD+PWT (hole / ROM / VGA).
 - **2 MiB–ram_end:** 2 MiB pages, across `PDPT[0..2]` (cap 3 GiB). `PDPT[3]` free.
+- `ram_end` is a 32-bit sum: 16 MiB plus CMOS `0x34`/`0x35` as a count of 64 KiB blocks. Counts 65280..65311 wrap that sum below 2 MiB, the 2 MiB pages are skipped, and the loader's store to `0x200000` page-faults. CMOS `0x5b`–`0x5d` (memory above 4 GiB) is never read.
 - VGA plane 2: 8×16 ASCII (`fw/font8x16.bin`, flint via `scripts/mkfont.py`).
   Readback miss prints `cerne-fw: no font` (happy serial stays quiet).
   Attribute controller 0–15 is identity so DAC index 13 is Lilac.
 
+## A20
+
+`a20_fast` reads port `0x92`, sets bit 1, and writes bit 0 (system reset) back
+as read. There is no wrap test. The cairn at `0x100000` is the address that
+depends on A20. The kernel slot at `0x200000` has bit 20 clear.
+
 ## Loader (`ld/cerne-ld.asm`)
 
 The firmware reads **LBA 1..32** of the boot disk to `0x9000` and checks the
-slot trailer `dword[0xCFFC] == 'LDOK'` (`0x4B4F444C`) — a truncated or absent
-slot is `cerne-fw: no loader`, a floating bus `cerne-fw: no disk`; either way
-`kindling: no guest at 0x200000` and `hlt`. Never half a jump.
+slot trailer `dword[0xCFFC] == 'LDOK'` (`0x4B4F444C`). That dword is the last
+four bytes. A finished read with the trailer still jumps. The trailer does
+not checksum LBA 1..31. A truncated or absent trailer is `cerne-fw: no loader`.
+A floating bus is `cerne-fw: no disk`. A failed poll takes that same halt.
+Either way: `kindling: no guest at 0x200000` and `hlt`. Never half a jump.
 
 On success it jumps `0x9000` in long mode: segments `0x20`, `RSP 0x7000`, this
 ROM’s GDT / IDT / page tables still standing, serial ready. The loader is
 self-contained (own ATA PIO, own serial) and owes the guest: read the KMAP,
 load the kernel straight to `0x200000` (128 sectors per command), check its
-XOR and `'KNDL'`, jump `0x200004`. Refusals print `cerne-ld: no disk` /
-`cerne-ld: bad kmap` / `cerne-ld: kernel checksum`, then the house line.
+XOR and `'KNDL'`, jump `0x200004`. ATA here is 28-bit: LBA bits 27:24 are
+programmed and bits 31:28 are dropped. An image past 128 GiB fails the kernel
+XOR unless the aliased low 28 bits hold the same bytes. Refusals print
+`cerne-ld: no disk` / `cerne-ld: bad kmap` / `cerne-ld: kernel checksum`, then
+the house line.
 
 ## KMAP (disk LBA 0)
 
@@ -83,7 +95,7 @@ XOR and `'KNDL'`, jump `0x200004`. Refusals print `cerne-ld: no disk` /
 | 0 | u32 | `'KMAP'` (`0x50414D4B`) |
 | 4 | u32 | checksum = `kernel_lba xor kernel_sectors xor kernel_xor xor 'KMAP'` |
 | 8 | u32 | `kernel_lba` |
-| 12 | u32 | `kernel_sectors` (the loader reads `kernel_sectors * 512` bytes) |
+| 12 | u32 | `kernel_sectors`. Zero passes the checksum, skips the load, and the XOR walk runs until it leaves the map and the firmware trap halts. The load is not capped against the 3 GiB map. |
 | 16 | u32 | `kernel_xor` — XOR of every dword of the sector-padded kernel |
 
 Written by `scripts/mkimg.py`. `--bad` corrupts the checksum (gate G14),

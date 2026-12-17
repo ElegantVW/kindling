@@ -101,6 +101,7 @@ macro_rules! vecs {
             "mov rdx, rsi\n",
             "mov rsi, rdi\n",
             "mov rdi, rax\n",
+            "mov r8, [rsp + 120]\n",
             "call house_entry\n",
             "mov rsi, rax\n",
             "mov rdi, rsp\n",

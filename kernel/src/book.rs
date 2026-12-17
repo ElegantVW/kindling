@@ -205,13 +205,31 @@ fn wrap_key(label: &[u8], vol: u32) -> [u8; 32] {
     h.finish()
 }
 
+/// Stretch the word. SHA-256 of one pass is a fast guess once the roster is open.
+/// 256 rounds stays inside the hall's answer window on an unoptimized build.
+const WORD_ROUNDS: u32 = 256;
+
 fn verifier(salt: &[u8; SALT_LEN], word: &[u8], vol: u32, name: &[u8; NAME_LEN]) -> [u8; HASH_LEN] {
-    let mut h = crate::sha256::Hasher::new();
-    h.update(salt);
-    h.update(word);
-    h.update(&vol.to_le_bytes());
-    h.update(name);
-    h.finish()
+    let mut msg = [0u8; SALT_LEN + 4 + NAME_LEN];
+    let mut i = 0usize;
+    while i < SALT_LEN {
+        msg[i] = salt[i];
+        i += 1;
+    }
+    let v = vol.to_le_bytes();
+    let mut k = 0usize;
+    while k < 4 {
+        msg[i] = v[k];
+        i += 1;
+        k += 1;
+    }
+    k = 0;
+    while k < NAME_LEN {
+        msg[i] = name[k];
+        i += 1;
+        k += 1;
+    }
+    crate::sha256::pbkdf2(word, &msg, WORD_ROUNDS)
 }
 
 fn rdrand_fill(dst: &mut [u8]) -> bool {

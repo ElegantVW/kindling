@@ -25,6 +25,7 @@ pub const DISMISS: u64 = crate::book::DISMISS;
 pub const CAST: u64 = 15;
 
 const EPERM: u64 = 1;
+const EFAULT: u64 = 14;
 #[cfg(feature = "house-test")]
 const ENOENT: u64 = 2;
 const EIO: u64 = 5;
@@ -152,6 +153,80 @@ fn write_serial(buf: *const u8, len: u64) -> u64 {
     done
 }
 
+fn covers(ptr: u64, len: u64, base: u64, size: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = ptr.checked_add(len) else {
+        return false;
+    };
+    let Some(bend) = base.checked_add(size) else {
+        return false;
+    };
+    ptr >= base && end <= bend
+}
+
+/// A live spark may only hand Kindling its own image or its cup.
+fn user_ok(ptr: u64, len: u64) -> bool {
+    if !light_live() {
+        return false;
+    }
+    let c = take_child();
+    let span = c.spark_len.div_ceil(crate::mm::PAGE) * crate::mm::PAGE;
+    covers(ptr, len, c.va, span) || covers(ptr, len, c.cup_base, crate::mm::STACK_MANA)
+}
+
+fn name_eq(ptr: u64, lit: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < lit.len() {
+        let b = unsafe { ((ptr + i as u64) as *const u8).read_volatile() };
+        if b != lit[i] {
+            return false;
+        }
+        i += 1;
+    }
+    unsafe { ((ptr + lit.len() as u64) as *const u8).read_volatile() == 0 }
+}
+
+/// Seal leaves are kernel-only. `hand` may still be gleaned (the greeting).
+fn user_leaf_ok(n: u64, name: u64) -> bool {
+    let seal = name_eq(name, b"hands") || name_eq(name, b"twin");
+    if n == crate::cairn::GLEAN {
+        return !seal;
+    }
+    if n == crate::cairn::STOW {
+        return !seal && !name_eq(name, b"hand");
+    }
+    true
+}
+
+fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
+    let ok = match n {
+        WRITE => a0 != 1 && a0 != 2 || user_ok(a1, a2),
+        READ => a0 != 0 || user_ok(a1, a2),
+        FLUSH => a1 == 0 || user_ok(a0, a1),
+        crate::cairn::GLEAN | crate::cairn::STOW => {
+            user_ok(a0, 65) && user_ok(a1, a2) && user_leaf_ok(n, a0)
+        }
+        SPAWN => user_ok(a0, 65),
+        ROLL => user_ok(a0, a1),
+        ENLIST => user_ok(a0, 32) && user_ok(a1, 64) && user_ok(a2, 64),
+        CHOOSE | DISMISS => user_ok(a0, 32) && user_ok(a1, 64),
+        _ => true,
+    };
+    if ok {
+        0
+    } else if matches!(n, crate::cairn::GLEAN | crate::cairn::STOW)
+        && user_ok(a0, 65)
+        && user_ok(a1, a2)
+        && !user_leaf_ok(n, a0)
+    {
+        err(EPERM)
+    } else {
+        err(EFAULT)
+    }
+}
+
 /// Kernel dispatcher. Pure + testable: no asm here, `int 0xE0` stub calls
 /// [`house_entry`] which forwards here.
 pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -209,7 +284,13 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 /// Asm stub shuffles into SysV (`rdi,rsi,rdx,rcx`). The UEFI target's
 /// `extern "C"` is win64, so this is pinned.
 #[unsafe(no_mangle)]
-pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
+pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64, cs: u64) -> u64 {
+    if (cs & 3) == 3 && light_live() {
+        let bad = user_args_ok(n, a0, a1, a2);
+        if bad != 0 {
+            return bad;
+        }
+    }
     dispatch(n, a0, a1, a2)
 }
 
@@ -312,6 +393,7 @@ static mut LIGHT: Light = Light {
     child: SparkRealm {
         cr3: 0,
         spark: 0,
+        va: 0,
         cup_top: 0,
         spark_len: 0,
         cup_base: 0,

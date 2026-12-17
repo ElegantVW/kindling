@@ -230,8 +230,8 @@ fn take_name(name_ptr: u64) -> Result<([u8; 64], usize), u64> {
 /// must not hide the house. Other names, if missing from the cairn, glean the
 /// FAT volume's root. Returns bytes
 /// copied (a short read when the leaf is longer is honest, not an error) or
-/// `-errno`. v0 trusts mapped RAM for pointers; spawn's realm still lets the
-/// kernel copy (CPL0 ignores U/S). User pointer checks wait.
+/// `-errno`. A live spark's pointers are checked in `house_entry` before
+/// this runs. Kernel callers (the book, the tests) still pass their own buffers.
 pub fn glean(name_ptr: u64, buf: u64, len: u64) -> u64 {
     if buf == 0 || len == 0 || len > MAX_DATA {
         return err(EPERM);

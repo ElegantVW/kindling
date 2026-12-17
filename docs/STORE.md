@@ -65,7 +65,13 @@ then rereads only those data LBAs, and only when the FAT arm is KINDLING
 `85C7-AA81`. A miss stops the pipes; a class reset is last, after the WRITE
 is retired, so a TUR cannot be written onto the leaf. `roll` retries a dead
 glean before it splits.
-Book names never fall through to FAT while a KINDLOG slice is named; a
-super that does not check out paints `the log is dark`. The superblock is
-not rewritten by the kernel. Live is the `KLOG` super (magic, version,
-KINDLING vol, sector count, xor).
+Book names skip FAT while a KINDLOG slice is named and its sector count is
+at least 6. The MBR path (Databar and the QEMU gates) keeps that count. The
+GPT probe stores the start LBA and a sector count of 0, so a GPT KINDLOG
+slice is never named and those names fall through to FAT. A super that does
+not check out paints `the log is dark`. The superblock is not rewritten by
+the kernel. Live is the `KLOG` super (magic, version, KINDLING vol, sector
+count, xor). A FAT write still requires volume serial `85C7-AA81`. The
+next-cluster number is not clipped to the partition. A chain that points
+outside can WRITE(10) onto KINDLOG or LBA 0. Clusters Kindling itself
+allocates stay inside `max_clus`.

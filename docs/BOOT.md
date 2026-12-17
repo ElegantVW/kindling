@@ -23,7 +23,9 @@ No Limine. No OVMF. No `-device loader` — nothing is cheated into RAM. The
 chain earns every byte:
 
 1. **firmware** reads LBA 1..32 of the disk to `0x9000` and checks the slot
-   trailer `'LDOK'` that `scripts/mkimg.py` writes at the slot's end.
+   trailer `'LDOK'` that `scripts/mkimg.py` writes as the last four bytes.
+   Those bytes do not checksum LBA 1..31. A finished read with the trailer
+   still jumps.
 2. **loader** (`ld/cerne-ld.asm`, self-contained: own ATA PIO, own serial)
    reads the KMAP (LBA 0), loads the kernel straight to `0x200000`, checks
    its XOR and `'KNDL'`, jumps `0x200004`.
@@ -101,4 +103,8 @@ BIOS or UEFI firmware → Limine → ELF at higher-half. Crutch. Same `start()`.
 
 ## Host
 
-`qemu-system-x86_64`, `nasm`, `edk2-ovmf`, `libisoburn` (for the Limine ISO).
+`GNU make`, `python3`, `qemu-system-x86_64`, `nasm`, `llvm-objcopy`,
+`edk2-ovmf`, `libisoburn` (for the Limine ISO). Nightly Rust with
+`x86_64-unknown-none` and `x86_64-unknown-uefi`. Ubuntu 26.04 ships
+`/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`. The makefile looks
+for `/usr/share/edk2/x64/OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd`.

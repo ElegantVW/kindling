@@ -87,6 +87,68 @@ pub fn hash(msg: &[u8]) -> [u8; 32] {
     h.finish()
 }
 
+/// HMAC-SHA256. RFC 2104. The key is hashed down when it is longer than the block.
+pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let h = hash(key);
+        let mut i = 0usize;
+        while i < 32 {
+            k[i] = h[i];
+            i += 1;
+        }
+    } else {
+        let mut i = 0usize;
+        while i < key.len() {
+            k[i] = key[i];
+            i += 1;
+        }
+    }
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        ipad[i] = k[i] ^ 0x36;
+        opad[i] = k[i] ^ 0x5c;
+        i += 1;
+    }
+    let mut inner = Hasher::new();
+    inner.update(&ipad);
+    inner.update(msg);
+    let ih = inner.finish();
+    let mut outer = Hasher::new();
+    outer.update(&opad);
+    outer.update(&ih);
+    outer.finish()
+}
+
+/// PBKDF2-HMAC-SHA256, one block (32 bytes). RFC 8018. `rounds` is the stretch.
+pub fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mut block = [0u8; 128];
+    let mut n = 0usize;
+    while n < salt.len() && n < 96 {
+        block[n] = salt[n];
+        n += 1;
+    }
+    block[n] = 0;
+    block[n + 1] = 0;
+    block[n + 2] = 0;
+    block[n + 3] = 1;
+    let mut u = hmac(password, &block[..n + 4]);
+    let mut t = u;
+    let mut r = 1u32;
+    while r < rounds {
+        u = hmac(password, &u);
+        let mut i = 0usize;
+        while i < 32 {
+            t[i] ^= u[i];
+            i += 1;
+        }
+        r += 1;
+    }
+    t
+}
+
 fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
     let mut t = 0usize;

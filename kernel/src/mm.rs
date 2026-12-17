@@ -276,7 +276,9 @@ pub(crate) fn page_alloc() -> u64 {
             oom();
         }
         n.write(n.read() - 1);
-        core::ptr::addr_of!(POOL).cast::<u64>().add(n.read()).read()
+        let p = core::ptr::addr_of!(POOL).cast::<u64>().add(n.read()).read();
+        zero_page(p);
+        p
     }
 }
 
@@ -334,6 +336,11 @@ pub(crate) fn page_alloc_run(n: u64) -> Option<u64> {
                     }
                     k += 1;
                 }
+                let mut z = 0u64;
+                while z < n {
+                    zero_page(base + z * PAGE);
+                    z += 1;
+                }
                 return Some(base);
             }
             i += 1;
@@ -353,11 +360,19 @@ const GUARD_AND_CUP: usize = 17;
 pub struct SparkRealm {
     pub cr3: u64,
     pub spark: u64,
+    /// Virtual base the spark runs at. Raw sparks identity-map (`va == spark`).
+    pub va: u64,
     pub cup_top: u64,
     pub spark_len: u64,
     pub cup_base: u64,
     pub guard: u64,
     pub entry: u64,
+}
+
+fn zero_page(p: u64) {
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, PAGE as usize);
+    }
 }
 
 fn spawn_fail(n: u64) -> ! {
@@ -620,6 +635,7 @@ pub fn place_spark_at(spark: u64, spark_len: u64, va_base: u64, entry: u64) -> S
     SparkRealm {
         cr3,
         spark,
+        va: va_base,
         cup_top: (cup_base + CUP_PAGES * PAGE) & !0xF,
         spark_len,
         cup_base,
@@ -736,6 +752,7 @@ fn page_free(p: u64) {
     if p & (PAGE - 1) != 0 {
         oom();
     }
+    zero_page(p);
     unsafe {
         let n = core::ptr::addr_of_mut!(POOL_N);
         if n.read() >= POOL_MAX {

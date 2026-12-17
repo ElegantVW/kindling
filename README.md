@@ -22,7 +22,7 @@ from its VNC server. Firmware loads an 8×16 into plane 2, then draws
 
 The column: **firmware (asm) → loader (asm, off the disk) → kernel (Rust)**. Gleam speaks house calls (`docs/HOUSECALLS.md` — `int 0xE0`: `yield`/`exit`/`write`/`sleep`/`time`/`glean`/`stow`/`spawn`/`flush` + shut `grant`); the first light runs at CPL3, the first spark tells a leaf and inks the slate, a spark runs on its own cup and CR3, and `spawn` returns when that spark smoors (`docs/CAIRN.md`). The Linux table (`docs/syscalls.md`) is reference only.
 
-- `fw/cerne-fw.asm`: 64KiB ROM, reset vector, GDT/IDT, VGA mode-3 by registers, 8×16 plane-2 font, PIC, CMOS RAM probe, 4K low pages + 2M rest through 3 GiB, FMAP, ATA PIO — reads the loader from the boot disk (LBA 1..32, `'LDOK'` trailer) and hands over in long mode. Our BIOS: no `int 10h` / `int 15h`.
+- `fw/cerne-fw.asm`: 64KiB ROM, reset vector, GDT/IDT, VGA mode-3 by registers, 8×16 plane-2 font, PIC, CMOS RAM probe, 4K low pages + 2M rest through 3 GiB, FMAP, ATA PIO — reads the loader from the boot disk (LBA 1..32) and hands over in long mode when the last four bytes are `'LDOK'`. Those bytes do not checksum LBA 1..31. Our BIOS: no `int 10h` / `int 15h`.
 - `ld/cerne-ld.asm`: the loader, self-contained (own ATA PIO, own serial). Reads the KMAP (LBA 0), loads the kernel straight to `0x200000`, checks its XOR and `KNDL`, jumps `0x200004`. `scripts/mkimg.py` casts the disk (`make image`).
 - `kernel/src/`: `no_std` crate — `start`, `mm` (own page tables, bump well + frame pool, cup-stack, realms with guard), `gdt` (UCODE/UDATA + TSS), `idt` (house vector `0xE0`, PIT `0x20`, IST1 #DF), `house` (Gleam gate + CPL3 `init`), `timer` (PIT 100 Hz, BIOS), `cpu` (FPU/SSE, PIC), `fw_main` (BIOS path), `efi_main` (our `BOOTX64.EFI`), Limine entry.
 - Borrowed, attributed, not vendored: Limine bootloader (`v10.x-binary`, cloned at build) and OVMF/EDK2 (host QEMU firmware). The paved path (`make kindle`) uses neither.
@@ -32,7 +32,10 @@ See [docs/BOOT.md](docs/BOOT.md), [docs/FIRMWARE.md](docs/FIRMWARE.md), [docs/BE
 ## Build
 
 ```text
-nasm, qemu-system-x86_64, edk2-ovmf
+GNU make, nasm, python3, qemu-system-x86_64, llvm-objcopy
+edk2-ovmf — Ubuntu 26.04 ships /usr/share/OVMF/OVMF_CODE_4M.fd and
+  OVMF_VARS_4M.fd; the makefile looks for
+  /usr/share/edk2/x64/OVMF_CODE.4m.fd and OVMF_VARS.4m.fd
 rustup nightly (x86_64-unknown-none + x86_64-unknown-uefi)
 xorriso — only for the optional Limine ISO
 ```
@@ -48,6 +51,19 @@ make below          # full below gate (audit+trap+fmap+fw-trap+efi+efi-ingle+efi
 ```
 
 `limine/` is cloned at build time, not vendored. Build artifacts (`fw/cerne-fw.bin`, `kernel/*.bin`, `kernel/BOOTX64.EFI`, `esp/`, `ovmf_vars.fd`, `*.iso`, `target/`) never go in git.
+
+## Still open
+
+True on `fe1ab235`. `make audit` and `make below` do not build these shapes.
+
+- A live spark may only hand Kindling an address in its own image or its cup. A kernel address returns `-EFAULT`. Spark pages are wiped on the way in and on the way out.
+- The book wrapping key is still SHA-256 of a public label plus volume serial `85C7-AA81`, because the hall lists names before the word is typed. A person with the disk can still build a seal. A spark cannot: `stow` of `hands` / `twin` / `hand` and `glean` of `hands` / `twin` return `-EPERM`. The word itself is PBKDF2-HMAC-SHA256, 256 rounds, not one bare hash. 716 zero bytes still reads as an empty book when the host planted wax. The GCM tag check is real.
+- `'LDOK'` is the last four bytes of the loader slot.
+- A 1 MiB leaf in `scripts/mkimg.py` sector-pads to 2049 sectors and covers the kernel after the XOR and `'KNDL'` check.
+- A FAT next-cluster number is not clipped to the partition. An early end on `glean` returns a short count. `load_fat` and a FAT `stow` still fail closed.
+- A spark name on `stow` misses the leaf lookup and is created as a normal FAT file. FAT refuses a Gleam ELF above 64 KiB before spawn's 256 KiB check.
+- GPT stores a KINDLOG sector count of 0, so the slice is never named and book names fall through to FAT. MBR (Databar and the QEMU gates) keeps the count.
+- CMOS counts 65280..65311 leave `0x200000` unmapped. Loader ATA is 28-bit. Fast A20 writes port `0x92` bit 0 back as read.
 
 ## Layout
 
