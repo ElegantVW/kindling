@@ -27,7 +27,7 @@ Swift, purposeful, direct — no noise. Unknown refuses, never silently succeeds
 
 | # | Name | Args | Returns | Today |
 |---|---|---|---|---|
-| 0 | `yield` | — | `0` | done (co-op stub) |
+| 0 | `yield` | — | `0` | done (switches to the other live spark; `0` if it is still alive. No other spark, and it returns `0`) |
 | 1 | `exit` | `rdi` = code | never | done: smoors into the Light (the Light's `spawn` receives this last word in `rax`); with no Light, serial **and glass** `kindling: gleam exit N` + `hlt` |
 | 2 | `write` | `rdi` = fd, `rsi` = buf, `rdx` = len | bytes or `-errno` | done on fd 1/2 serial **and** the glass (VGA text / GOP blit); other fd → `-EPERM`; len capped 1 MiB; null buf → `-EPERM` |
 | 3 | `sleep` | `rdi` = ms | `0` | done: TSC deadline after the well (HPET or polled PIT). BIOS may `hlt` on IRQ0. Dead clock returns at once (`no tick`) |

@@ -193,6 +193,21 @@ make steel >/dev/null
 python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
   --kernel kernel/kernel.fw.bin --out kindling.img
 
+echo "---- sched ----"
+nasm -f bin -o spark/pair.bin spark/pair.asm
+nasm -f bin -o spark/mate.bin spark/mate.asm
+make -C kernel sched-bin
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.sched.bin --out kindling-sched.img \
+  --spark pair=spark/pair.bin --spark mate=spark/mate.bin
+got=$(timeout --foreground --signal=KILL 8 "$QEMU" -M pc -m 256M \
+  -bios "$FW" -drive if=ide,format=raw,file=kindling-sched.img \
+  -display none -serial stdio -no-reboot -no-shutdown 2>/dev/null | tr -d '\r' || true)
+printf '%s\n' "$got" | python3 scripts/check-sched.py
+make steel >/dev/null
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.fw.bin --out kindling.img
+
 echo "---- spawn ----"
 nasm -f bin -o spark/wick.bin spark/wick.asm
 nasm -f bin -o spark/ember.bin spark/ember.asm

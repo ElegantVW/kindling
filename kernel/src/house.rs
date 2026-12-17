@@ -298,6 +298,23 @@ fn restore_parent() {
     }
 }
 
+fn swap_identity() {
+    unsafe {
+        let name = addr_of!(SPARK_NAME).read();
+        let nlen = addr_of!(SPARK_NLEN).read();
+        let parent = addr_of!(PARENT_NAME).read();
+        let pn = addr_of!(PARENT_NLEN).read();
+        addr_of_mut!(SPARK_NAME).write(parent);
+        addr_of_mut!(SPARK_NLEN).write(pn);
+        addr_of_mut!(PARENT_NAME).write(name);
+        addr_of_mut!(PARENT_NLEN).write(nlen);
+        let cur = addr_of!(CUR).read();
+        let par = addr_of!(PAR).read();
+        put_bounds(addr_of_mut!(CUR), par);
+        put_bounds(addr_of_mut!(PAR), cur);
+    }
+}
+
 fn spark_name() -> [u8; NAME_CAP] {
     unsafe { addr_of!(SPARK_NAME).read() }
 }
@@ -472,11 +489,30 @@ fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 /// [`house_entry`] which forwards here.
 pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
     match n {
-        YIELD => 0,
+        YIELD => {
+            if child_running() || parent_running() {
+                unsafe { addr_of_mut!(SWITCH).write_volatile(SWITCH_YIELD) };
+            }
+            0
+        }
         EXIT => {
-            if light_live() {
+            if parent_running() {
+                if parked_child() {
+                    unsafe { addr_of_mut!(PARENT_GONE).write_volatile(1) };
+                    unsafe { addr_of_mut!(SWITCH).write_volatile(SWITCH_TO_CHILD) };
+                } else {
+                    speak_exit(a0);
+                    hcf();
+                }
+                0
+            } else if light_live() {
                 let realm = take_child();
                 crate::mm::drop_spark(&realm);
+                clear_park();
+                if parent_gone() {
+                    speak_exit(a0);
+                    hcf();
+                }
                 smoor(a0);
                 0
             } else {
@@ -547,23 +583,40 @@ pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64, cs: u64) -
 pub extern "sysv64" fn house_after(frame: u64, ret: u64) -> u64 {
     let sw = unsafe { addr_of!(SWITCH).read_volatile() };
     match sw {
-        1 => {
+        SWITCH_KINDLE => {
             save_light(frame);
             unsafe { addr_of_mut!(SWITCH).write_volatile(0) };
             house_kindle_enter();
         }
-        2 => {
+        SWITCH_SMOOR => {
             unsafe { addr_of_mut!(SWITCH).write_volatile(0) };
-            house_smoor_enter();
+            resume(addr_of!(LIGHT) as u64);
+        }
+        SWITCH_YIELD => {
+            unsafe { addr_of_mut!(SWITCH).write_volatile(0) };
+            if parent_running() {
+                save_light(frame);
+                switch_to_child();
+            } else {
+                park_child(frame);
+                switch_to_parent();
+            }
+        }
+        SWITCH_TO_CHILD => {
+            unsafe { addr_of_mut!(SWITCH).write_volatile(0) };
+            switch_to_child();
         }
         _ => ret,
     }
 }
 
-// --- G30: one Light. Kindle a spark; when it smoors, spawn returns. ---
+// --- Two sparks. The parent stays parked inside spawn. yield switches.
+// A spark that never yields still runs to the end, and spawn returns its word.
 
 const SWITCH_KINDLE: u64 = 1;
 const SWITCH_SMOOR: u64 = 2;
+const SWITCH_YIELD: u64 = 3;
+const SWITCH_TO_CHILD: u64 = 4;
 
 // House frame slots (qword), matching vec_house after `call house_entry`.
 const FR_R11: usize = 0;
@@ -649,6 +702,118 @@ static mut LIGHT: Light = Light {
 };
 
 static mut SWITCH: u64 = 0;
+static mut PARK: Light = Light {
+    live: 0,
+    word: 0,
+    cr3: 0,
+    rbx: 0,
+    rbp: 0,
+    r12: 0,
+    r13: 0,
+    r14: 0,
+    r15: 0,
+    r11: 0,
+    r10: 0,
+    r9: 0,
+    r8: 0,
+    rcx: 0,
+    rdx: 0,
+    rsi: 0,
+    rdi: 0,
+    rip: 0,
+    cs: 0,
+    rflags: 0,
+    rsp: 0,
+    ss: 0,
+    child: SparkRealm {
+        cr3: 0,
+        spark: 0,
+        va: 0,
+        cup_top: 0,
+        spark_len: 0,
+        cup_base: 0,
+        guard: 0,
+        entry: 0,
+    },
+};
+static mut IN_PARENT: u64 = 0;
+static mut PARENT_GONE: u64 = 0;
+
+fn parent_running() -> bool {
+    unsafe { addr_of!(IN_PARENT).read_volatile() != 0 }
+}
+
+fn parent_gone() -> bool {
+    unsafe { addr_of!(PARENT_GONE).read_volatile() != 0 }
+}
+
+fn parked_child() -> bool {
+    unsafe { addr_of!(PARK).read_volatile().live != 0 }
+}
+
+fn child_running() -> bool {
+    light_live() && !parent_running()
+}
+
+fn clear_park() {
+    unsafe { addr_of_mut!(PARK).write_volatile(Light {
+        live: 0,
+        word: 0,
+        cr3: 0,
+        rbx: 0,
+        rbp: 0,
+        r12: 0,
+        r13: 0,
+        r14: 0,
+        r15: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rcx: 0,
+        rdx: 0,
+        rsi: 0,
+        rdi: 0,
+        rip: 0,
+        cs: 0,
+        rflags: 0,
+        rsp: 0,
+        ss: 0,
+        child: take_child(),
+    }) };
+}
+
+fn park_child(frame: u64) {
+    save_regs(frame, addr_of_mut!(PARK));
+    unsafe {
+        let p = addr_of_mut!(PARK);
+        (*p).live = 1;
+        (*p).word = 0;
+        (*p).child = take_child();
+        addr_of_mut!(IN_PARENT).write_volatile(1);
+    }
+    swap_identity();
+}
+
+fn switch_to_parent() -> ! {
+    unsafe {
+        let l = addr_of_mut!(LIGHT);
+        (*l).word = 0;
+    }
+    resume(addr_of!(LIGHT) as u64);
+}
+
+fn switch_to_child() -> ! {
+    unsafe {
+        let child = addr_of!(PARK).read_volatile().child;
+        (*addr_of_mut!(LIGHT)).child = child;
+        (*addr_of_mut!(PARK)).live = 0;
+        (*addr_of_mut!(PARK)).word = 0;
+        addr_of_mut!(IN_PARENT).write_volatile(0);
+    }
+    swap_identity();
+    resume(addr_of!(PARK) as u64);
+}
 
 pub fn light_live() -> bool {
     unsafe { addr_of!(LIGHT).read_volatile().live != 0 }
@@ -671,12 +836,16 @@ fn take_child() -> SparkRealm {
 /// Guest trap: pool the child and give the Light `-EIO`, or halt if no Light.
 /// Never returns.
 pub fn guest_went_out() -> ! {
-    if light_live() {
+    if child_running() {
         let realm = take_child();
         crate::mm::drop_spark(&realm);
+        clear_park();
+        if parent_gone() {
+            hcf();
+        }
         smoor(err(EIO));
         unsafe { addr_of_mut!(SWITCH).write_volatile(0) };
-        house_smoor_enter();
+        resume(addr_of!(LIGHT) as u64);
     }
     hcf();
 }
@@ -693,9 +862,12 @@ pub fn smoor(word: u64) {
 }
 
 fn save_light(frame: u64) {
+    save_regs(frame, addr_of_mut!(LIGHT));
+}
+
+fn save_regs(frame: u64, l: *mut Light) {
     unsafe {
         let f = frame as *const u64;
-        let l = addr_of_mut!(LIGHT);
         (*l).r11 = f.add(FR_R11).read();
         (*l).r10 = f.add(FR_R10).read();
         (*l).r9 = f.add(FR_R9).read();
@@ -726,8 +898,7 @@ fn house_kindle_enter() -> ! {
     enter_user_in(r.entry, r.cup_top, r.cr3);
 }
 
-fn house_smoor_enter() -> ! {
-    let p = addr_of!(LIGHT) as u64;
+fn resume(p: u64) -> ! {
     unsafe {
         asm!(
             "mov r9, [r8 + {off_cr3}]",

@@ -1139,6 +1139,41 @@ pub fn run_swarm(cup_top: u64) -> ! {
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
+/// `pair` and `mate` take turns. Never returns (`pair` exits).
+#[cfg(feature = "sched-test")]
+pub fn run_sched(cup_top: u64) -> ! {
+    crate::gdt::set_kernel_stack(cup_top);
+    let (src, len) = {
+        let Some(c) = open() else {
+            serial_print("kindling: sched FAIL no-cairn\n");
+            hcf();
+        };
+        match find(&c, b"pair", 1) {
+            Ok(v) => v,
+            Err(_) => {
+                serial_print("kindling: sched FAIL no-spark\n");
+                hcf();
+            }
+        }
+    };
+    let realm = match load_spark(src, len) {
+        Ok(r) => r,
+        Err(_) => {
+            serial_print("kindling: sched FAIL load\n");
+            hcf();
+        }
+    };
+    serial_print("kindling: sched ok\n");
+    crate::house::note_image(
+        b"pair",
+        realm.va,
+        realm.spark_len,
+        realm.cup_base,
+        crate::mm::STACK_MANA,
+    );
+    crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
+}
+
 /// Loose the `tale` spark: verify, copy it out of the cairn onto private
 /// pool pages, point RSP0 home, enter at CPL3. The copy matters: the spark's
 /// buf lives inside its own record, and running in place lets its writes

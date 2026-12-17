@@ -322,6 +322,17 @@ unsafe extern "C" fn after_cup() -> ! {
     ))]
     crate::cairn::run_seal();
     #[cfg(all(
+        feature = "sched-test",
+        not(feature = "seal-test"),
+        not(feature = "swarm-test"),
+        not(feature = "tale-test"),
+        not(feature = "spawn-test"),
+        not(feature = "ingle-test"),
+        not(feature = "leaf-test"),
+        not(feature = "gleam-test")
+    ))]
+    crate::cairn::run_sched(unsafe { core::ptr::addr_of!(CUP_TOP).read() });
+    #[cfg(all(
         feature = "ring3-test",
         not(feature = "tale-test"),
         not(feature = "swarm-test"),
@@ -336,6 +347,7 @@ unsafe extern "C" fn after_cup() -> ! {
         feature = "tale-test",
         feature = "swarm-test",
         feature = "seal-test",
+        feature = "sched-test",
         feature = "spawn-test",
         feature = "ingle-test",
         feature = "leaf-test",
