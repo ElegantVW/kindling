@@ -20,7 +20,8 @@ Swift, purposeful, direct — no noise. Unknown refuses, never silently succeeds
   and wiped again when the spark is dropped. The paved spark still gets its
   own CR3, cup, and guard. A spark cannot `stow` `hands`, `twin`, or `hand`,
   and cannot `glean` `hands` or `twin` (`-EPERM`). `glean` of `hand` stays
-  the greeting.
+  the greeting. Call 16 `unlock` opens a sealed book with a keeper's word.
+  Until then `roll` returns `-EAGAIN` and `enlist` will not replace the seal.
 
 ## Calls
 

@@ -212,6 +212,7 @@ fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
         ROLL => user_ok(a0, a1),
         ENLIST => user_ok(a0, 32) && user_ok(a1, 64) && user_ok(a2, 64),
         CHOOSE | DISMISS => user_ok(a0, 32) && user_ok(a1, 64),
+        crate::book::UNLOCK => user_ok(a0, 64),
         _ => true,
     };
     if ok {
@@ -273,6 +274,7 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
         ENLIST => crate::book::enlist(a0, a1, a2),
         CHOOSE => crate::book::choose(a0, a1),
         DISMISS => crate::book::dismiss(a0, a1),
+        crate::book::UNLOCK => crate::book::unlock(a0),
         CAST => recast(),
         GRANT => err(EAGAIN),
         FLUSH => crate::glass::flush(a0, a1),

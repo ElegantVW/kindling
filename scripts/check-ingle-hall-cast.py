@@ -39,6 +39,18 @@ def read_until(sock: socket.socket, mark: str, timeout: float) -> str:
     return buf
 
 
+WORD = "tinder"
+
+
+def send_keys(sock: socket.socket, keys: str) -> None:
+    for ch in keys:
+        if ch == "\n":
+            sock.sendall(b"sendkey ret\n")
+        else:
+            sock.sendall(f"sendkey {ch}\n".encode())
+        read_until(sock, "(qemu)", 2)
+
+
 def serial_has(mark: str, timeout: float) -> str:
     end = time.time() + timeout
     text = ""
@@ -85,17 +97,7 @@ def main() -> int:
         stderr=subprocess.DEVNULL,
     )
     try:
-        serial = serial_has("who keeps this fire", 8)
-        t = serial.replace("\r", "")
-        if "who keeps this fire" not in t:
-            print("FAIL ingle-hall-cast (no hall)")
-            print(serial[-400:])
-            return 1
-        if "1 gil" not in t:
-            print("FAIL ingle-hall-cast (hall has no keeper; run ingle-keeper first)")
-            print(serial[-400:])
-            return 1
-        deadline = time.time() + 2
+        deadline = time.time() + 8
         while time.time() < deadline and not Path(MON).exists():
             time.sleep(0.05)
         if not Path(MON).exists():
@@ -108,6 +110,23 @@ def main() -> int:
         if "(qemu)" not in banner:
             print("FAIL ingle-hall-cast (no monitor prompt)")
             print(banner)
+            return 1
+        serial = serial_has("speak the word", 8)
+        t = serial.replace("\r", "")
+        if "speak the word" not in t:
+            print("FAIL ingle-hall-cast (no word before the hall)")
+            print(serial[-400:])
+            return 1
+        send_keys(sock, WORD + "\n")
+        serial = serial_has("who keeps this fire", 8)
+        t = serial.replace("\r", "")
+        if "who keeps this fire" not in t:
+            print("FAIL ingle-hall-cast (no hall)")
+            print(serial[-400:])
+            return 1
+        if "1 gil" not in t:
+            print("FAIL ingle-hall-cast (hall has no keeper; run ingle-keeper first)")
+            print(serial[-400:])
             return 1
         sock.sendall(b"sendkey r\n")
         read_until(sock, "(qemu)", 2)

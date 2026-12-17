@@ -1,8 +1,10 @@
-//! The book — keepers, sealed twice. House calls 11–14.
+//! The book — keepers, sealed twice. House calls 11–14, and 16 to open.
 //!
-//! Leaves `hands` and `twin` are the same plaintext roster, wrapped under
-//! different keys. Ciphertexts must not compare equal. A split book refuses
-//! the hall. A lone leaf, or wax on either side, is an empty book.
+//! Leaves `hands` and `twin` carry the same roster. A random hall key seals
+//! them (different label, so the ciphertexts differ). Each keeper's word
+//! hides that hall key in the clear directory. The hall asks for a word
+//! before it lists names. Wax (missing or 716 zeros) is an empty book.
+//! A non-zero seal that the word does not open stays shut.
 
 use crate::start::serial_print;
 
@@ -10,52 +12,65 @@ pub const ROLL: u64 = 11;
 pub const ENLIST: u64 = 12;
 pub const CHOOSE: u64 = 13;
 pub const DISMISS: u64 = 14;
+pub const UNLOCK: u64 = 16;
 
 pub const SEAL_LEN: usize = 716;
-const PLAIN_LEN: usize = 688;
+const CLEAR_LEN: usize = 384;
 const NONCE_LEN: usize = 12;
+const CT_LEN: usize = 304;
 const TAG_LEN: usize = 16;
+const NONCE_AT: usize = CLEAR_LEN;
+const CT_AT: usize = CLEAR_LEN + NONCE_LEN;
+const TAG_AT: usize = CT_AT + CT_LEN;
 const SLOTS: usize = 8;
 const NAME_LEN: usize = 32;
 const SALT_LEN: usize = 16;
-const HASH_LEN: usize = 32;
 const FLAG_LIVE: u8 = 1;
-const MAGIC: [u8; 4] = *b"KHB1";
+const MAGIC: [u8; 4] = *b"KHB2";
 const WORD_MAX: usize = 63;
+/// Stretch. One pass of SHA-256 is a fast guess. 256 rounds still answers
+/// inside the hall's window on an unoptimized build.
+const WORD_ROUNDS: u32 = 256;
 
 const EPERM: u64 = 1;
 const ENOENT: u64 = 2;
 const EIO: u64 = 5;
+const EAGAIN: u64 = 11;
 const EEXIST: u64 = 17;
 const ENODEV: u64 = 19;
 const EINVAL: u64 = 22;
+
+const _: () = assert!(CLEAR_LEN + NONCE_LEN + CT_LEN + TAG_LEN == SEAL_LEN);
+const _: () = assert!(8 + SLOTS * 33 <= CT_LEN);
+const _: () = assert!(SLOTS * (SALT_LEN + 32) == CLEAR_LEN);
 
 fn err(n: u64) -> u64 {
     0u64.wrapping_sub(n)
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Slot {
     flags: u8,
-    _pad: [u8; 3],
     name: [u8; NAME_LEN],
     salt: [u8; SALT_LEN],
-    verifier: [u8; HASH_LEN],
+    /// hall key XOR the word mask. Zeros when the slot is empty.
+    wrap: [u8; 32],
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Book {
-    magic: [u8; 4],
     vol: u32,
     slots: [Slot; SLOTS],
-    _pad: [u8; 8],
 }
 
-const _: () = assert!(core::mem::size_of::<Slot>() == 84);
-const _: () = assert!(core::mem::size_of::<Book>() == PLAIN_LEN);
-const _: () = assert!(NONCE_LEN + PLAIN_LEN + TAG_LEN == SEAL_LEN);
+const fn empty_slot() -> Slot {
+    Slot {
+        flags: 0,
+        name: [0; NAME_LEN],
+        salt: [0; SALT_LEN],
+        wrap: [0; 32],
+    }
+}
 
 static HANDS_NAME: [u8; 6] = *b"hands\0";
 static TWIN_NAME: [u8; 5] = *b"twin\0";
@@ -63,29 +78,11 @@ static HAND_NAME: [u8; 5] = *b"hand\0";
 
 static mut HANDS_SEAL: [u8; SEAL_LEN] = [0; SEAL_LEN];
 static mut TWIN_SEAL: [u8; SEAL_LEN] = [0; SEAL_LEN];
-static mut PLAIN: Book = Book {
-    magic: [0; 4],
+static mut OPEN: bool = false;
+static mut HALL: [u8; 32] = [0; 32];
+static mut CACHED: Book = Book {
     vol: 0,
-    slots: [Slot {
-        flags: 0,
-        _pad: [0; 3],
-        name: [0; NAME_LEN],
-        salt: [0; SALT_LEN],
-        verifier: [0; HASH_LEN],
-    }; SLOTS],
-    _pad: [0; 8],
-};
-static mut PLAIN2: Book = Book {
-    magic: [0; 4],
-    vol: 0,
-    slots: [Slot {
-        flags: 0,
-        _pad: [0; 3],
-        name: [0; NAME_LEN],
-        salt: [0; SALT_LEN],
-        verifier: [0; HASH_LEN],
-    }; SLOTS],
-    _pad: [0; 8],
+    slots: [empty_slot(); SLOTS],
 };
 static mut NONCE_SEQ: u64 = 1;
 
@@ -145,12 +142,29 @@ fn zero_bytes(dst: &mut [u8]) {
     }
 }
 
-fn as_bytes(book: &Book) -> &[u8; PLAIN_LEN] {
-    unsafe { &*(book as *const Book as *const [u8; PLAIN_LEN]) }
+fn xor32(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+    let mut o = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32 {
+        o[i] = a[i] ^ b[i];
+        i += 1;
+    }
+    o
 }
 
-fn as_bytes_mut(book: &mut Book) -> &mut [u8; PLAIN_LEN] {
-    unsafe { &mut *(book as *mut Book as *mut [u8; PLAIN_LEN]) }
+fn mask_key(word: &[u8], salt: &[u8; SALT_LEN], vol: u32) -> [u8; 32] {
+    let mut msg = [0u8; SALT_LEN + 4];
+    copy_bytes(&mut msg, salt);
+    let v = vol.to_le_bytes();
+    msg[SALT_LEN] = v[0];
+    msg[SALT_LEN + 1] = v[1];
+    msg[SALT_LEN + 2] = v[2];
+    msg[SALT_LEN + 3] = v[3];
+    crate::sha256::pbkdf2(word, &msg, WORD_ROUNDS)
+}
+
+fn side_key(hall: &[u8; 32], label: &[u8]) -> [u8; 32] {
+    crate::sha256::hmac(hall, label)
 }
 
 fn take_cstr(ptr: u64, cap: usize) -> Result<([u8; 64], usize), u64> {
@@ -198,38 +212,9 @@ fn stow_leaf(name: &[u8], buf: &[u8]) -> Result<u64, u64> {
     }
 }
 
-fn wrap_key(label: &[u8], vol: u32) -> [u8; 32] {
-    let mut h = crate::sha256::Hasher::new();
-    h.update(label);
-    h.update(&vol.to_le_bytes());
-    h.finish()
-}
-
-/// Stretch the word. SHA-256 of one pass is a fast guess once the roster is open.
-/// 256 rounds stays inside the hall's answer window on an unoptimized build.
-const WORD_ROUNDS: u32 = 256;
-
-fn verifier(salt: &[u8; SALT_LEN], word: &[u8], vol: u32, name: &[u8; NAME_LEN]) -> [u8; HASH_LEN] {
-    let mut msg = [0u8; SALT_LEN + 4 + NAME_LEN];
-    let mut i = 0usize;
-    while i < SALT_LEN {
-        msg[i] = salt[i];
-        i += 1;
-    }
-    let v = vol.to_le_bytes();
-    let mut k = 0usize;
-    while k < 4 {
-        msg[i] = v[k];
-        i += 1;
-        k += 1;
-    }
-    k = 0;
-    while k < NAME_LEN {
-        msg[i] = name[k];
-        i += 1;
-        k += 1;
-    }
-    crate::sha256::pbkdf2(word, &msg, WORD_ROUNDS)
+fn word_fails() -> u64 {
+    speak("the word fails\n");
+    err(EPERM)
 }
 
 fn rdrand_fill(dst: &mut [u8]) -> bool {
@@ -268,35 +253,132 @@ fn fresh_nonce(out: &mut [u8; NONCE_LEN]) -> bool {
 
 enum Load {
     Empty,
+    Locked,
     Live(Book),
 }
 
-fn unseal_one(seal: &[u8; SEAL_LEN], key: &[u8; 32], dst: &mut Book) -> bool {
-    let mut nonce = [0u8; NONCE_LEN];
-    copy_bytes(&mut nonce, &seal[..NONCE_LEN]);
-    let mut tag = [0u8; TAG_LEN];
-    copy_bytes(&mut tag, &seal[NONCE_LEN + PLAIN_LEN..]);
-    let ct = &seal[NONCE_LEN..NONCE_LEN + PLAIN_LEN];
-    let pt = as_bytes_mut(dst);
-    crate::aes::gcm_open(key, &nonce, ct, &tag, pt)
+enum Tried {
+    Live(Book),
+    Split,
+    No,
 }
 
-fn seal_one(book: &Book, key: &[u8; 32], out: &mut [u8; SEAL_LEN]) -> bool {
+fn write_dir(book: &Book, out: &mut [u8]) {
+    let mut i = 0usize;
+    while i < SLOTS {
+        let at = i * (SALT_LEN + 32);
+        copy_bytes(&mut out[at..at + SALT_LEN], &book.slots[i].salt);
+        copy_bytes(&mut out[at + SALT_LEN..at + SALT_LEN + 32], &book.slots[i].wrap);
+        i += 1;
+    }
+}
+
+fn pack_inner(book: &Book, pt: &mut [u8; CT_LEN]) {
+    zero_bytes(pt);
+    pt[0] = MAGIC[0];
+    pt[1] = MAGIC[1];
+    pt[2] = MAGIC[2];
+    pt[3] = MAGIC[3];
+    let v = book.vol.to_le_bytes();
+    pt[4] = v[0];
+    pt[5] = v[1];
+    pt[6] = v[2];
+    pt[7] = v[3];
+    let mut i = 0usize;
+    while i < SLOTS {
+        let at = 8 + i * 33;
+        pt[at] = book.slots[i].flags;
+        copy_bytes(&mut pt[at + 1..at + 1 + NAME_LEN], &book.slots[i].name);
+        i += 1;
+    }
+}
+
+fn book_from(pt: &[u8; CT_LEN], dir: &[u8]) -> Option<Book> {
+    if pt[0] != MAGIC[0] || pt[1] != MAGIC[1] || pt[2] != MAGIC[2] || pt[3] != MAGIC[3] {
+        return None;
+    }
+    let vol = u32::from_le_bytes([pt[4], pt[5], pt[6], pt[7]]);
+    if vol != crate::usb::volume_id() {
+        return None;
+    }
+    let mut book = empty_book();
+    book.vol = vol;
+    let mut i = 0usize;
+    while i < SLOTS {
+        let at = 8 + i * 33;
+        let d = i * (SALT_LEN + 32);
+        book.slots[i].flags = pt[at];
+        copy_bytes(&mut book.slots[i].name, &pt[at + 1..at + 1 + NAME_LEN]);
+        copy_bytes(&mut book.slots[i].salt, &dir[d..d + SALT_LEN]);
+        copy_bytes(&mut book.slots[i].wrap, &dir[d + SALT_LEN..d + SALT_LEN + 32]);
+        i += 1;
+    }
+    Some(book)
+}
+
+fn roster_eq(a: &Book, b: &Book) -> bool {
+    if a.vol != b.vol {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < SLOTS {
+        if a.slots[i].flags != b.slots[i].flags || !eq_bytes(&a.slots[i].name, &b.slots[i].name) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn open_ct(seal: &[u8; SEAL_LEN], key: &[u8; 32], pt: &mut [u8; CT_LEN]) -> bool {
+    let mut nonce = [0u8; NONCE_LEN];
+    let mut tag = [0u8; TAG_LEN];
+    copy_bytes(&mut nonce, &seal[NONCE_AT..CT_AT]);
+    copy_bytes(&mut tag, &seal[TAG_AT..]);
+    crate::aes::gcm_open(key, &nonce, &seal[CT_AT..TAG_AT], &tag, pt)
+}
+
+fn seal_side(book: &Book, hall: &[u8; 32], label: &[u8], out: &mut [u8; SEAL_LEN]) -> bool {
+    zero_bytes(out);
+    write_dir(book, out);
     let mut nonce = [0u8; NONCE_LEN];
     if !fresh_nonce(&mut nonce) {
         return false;
     }
-    let pt = as_bytes(book);
+    let mut pt = [0u8; CT_LEN];
+    pack_inner(book, &mut pt);
+    let key = side_key(hall, label);
     let tag = {
-        let ct = &mut out[NONCE_LEN..NONCE_LEN + PLAIN_LEN];
-        match crate::aes::gcm_seal(key, &nonce, pt, ct) {
+        let ct = &mut out[CT_AT..TAG_AT];
+        match crate::aes::gcm_seal(&key, &nonce, &pt, ct) {
             Some(t) => t,
             None => return false,
         }
     };
-    copy_bytes(&mut out[..NONCE_LEN], &nonce);
-    copy_bytes(&mut out[NONCE_LEN + PLAIN_LEN..], &tag);
+    copy_bytes(&mut out[NONCE_AT..CT_AT], &nonce);
+    copy_bytes(&mut out[TAG_AT..], &tag);
     true
+}
+
+fn try_hall(hall: &[u8; 32]) -> Tried {
+    let hands = unsafe { &*core::ptr::addr_of!(HANDS_SEAL) };
+    let twin = unsafe { &*core::ptr::addr_of!(TWIN_SEAL) };
+    let mut pt1 = [0u8; CT_LEN];
+    let mut pt2 = [0u8; CT_LEN];
+    let kh = side_key(hall, b"kindling-hands");
+    let kt = side_key(hall, b"kindling-twin");
+    let hok = open_ct(hands, &kh, &mut pt1);
+    let tok = open_ct(twin, &kt, &mut pt2);
+    if hok && tok {
+        match (book_from(&pt1, &hands[..CLEAR_LEN]), book_from(&pt2, &hands[..CLEAR_LEN])) {
+            (Some(a), Some(b)) if roster_eq(&a, &b) => Tried::Live(a),
+            _ => Tried::Split,
+        }
+    } else if hok || tok {
+        Tried::Split
+    } else {
+        Tried::No
+    }
 }
 
 /// `None` is a disk error after retries. `Some(0)` is missing or a zero-length leaf.
@@ -325,7 +407,38 @@ fn side_wax(n: u64, buf: &[u8]) -> bool {
     n == 0 || (n == SEAL_LEN as u64 && all_zero(buf))
 }
 
+fn cache_open(book: &Book, hall: &[u8; 32]) {
+    unsafe {
+        core::ptr::addr_of_mut!(HALL).write(*hall);
+        core::ptr::addr_of_mut!(CACHED).write(*book);
+        core::ptr::addr_of_mut!(OPEN).write(true);
+    }
+}
+
+fn cache_shut() {
+    unsafe {
+        core::ptr::addr_of_mut!(OPEN).write(false);
+        zero_bytes(&mut *core::ptr::addr_of_mut!(HALL));
+    }
+}
+
+fn is_open() -> bool {
+    unsafe { core::ptr::addr_of!(OPEN).read() }
+}
+
+fn hall_key() -> [u8; 32] {
+    unsafe { core::ptr::addr_of!(HALL).read() }
+}
+
+fn cached() -> Book {
+    unsafe { core::ptr::addr_of!(CACHED).read() }
+}
+
+/// Disk shape only. A word is required before a non-wax seal becomes a roster.
 fn load() -> Result<Load, u64> {
+    if is_open() {
+        return Ok(Load::Live(cached()));
+    }
     if !crate::cpu::has_aes_ni() || !crate::cpu::has_rdrand() {
         return Err(shut());
     }
@@ -338,8 +451,7 @@ fn load() -> Result<Load, u64> {
     let (Some(a), Some(b)) = (gh, gt) else {
         return Err(split());
     };
-    // A lone leaf cannot unseal. Treat it as wax so enlist can lay the pair
-    // again. Split is two live seals that disagree.
+    // A lone leaf, or wax the image builder planted, is an empty book.
     if side_wax(a, hands) || side_wax(b, twin) {
         if (a != 0 && a != SEAL_LEN as u64) || (b != 0 && b != SEAL_LEN as u64) {
             return Err(split());
@@ -349,40 +461,27 @@ fn load() -> Result<Load, u64> {
     if a != SEAL_LEN as u64 || b != SEAL_LEN as u64 {
         return Err(split());
     }
-    let vol = crate::usb::volume_id();
-    let kh = wrap_key(b"kindling-hands", vol);
-    let kt = wrap_key(b"kindling-twin", vol);
-    let p1 = unsafe { &mut *core::ptr::addr_of_mut!(PLAIN) };
-    let p2 = unsafe { &mut *core::ptr::addr_of_mut!(PLAIN2) };
-    zero_bytes(as_bytes_mut(p1));
-    zero_bytes(as_bytes_mut(p2));
-    if !unseal_one(hands, &kh, p1) || !unseal_one(twin, &kt, p2) {
+    // The clear directories are the same bytes. A torn twin fails closed.
+    if !eq_bytes(&hands[..CLEAR_LEN], &twin[..CLEAR_LEN]) {
         return Err(split());
     }
-    if !eq_bytes(as_bytes(p1), as_bytes(p2)) {
-        return Err(split());
-    }
-    if p1.magic != MAGIC || p1.vol != vol {
-        return Err(split());
-    }
-    Ok(Load::Live(*p1))
+    Ok(Load::Locked)
 }
 
 fn save(book: &Book) -> Result<(), u64> {
     if !crate::cpu::has_aes_ni() || !crate::cpu::has_rdrand() {
         return Err(shut());
     }
-    let vol = crate::usb::volume_id();
+    let hall = hall_key();
+    if all_zero(&hall) {
+        return Err(shut());
+    }
     let mut b = *book;
-    b.magic = MAGIC;
-    b.vol = vol;
-    let kh = wrap_key(b"kindling-hands", vol);
-    let kt = wrap_key(b"kindling-twin", vol);
+    b.vol = crate::usb::volume_id();
     let hands = unsafe { &mut *core::ptr::addr_of_mut!(HANDS_SEAL) };
     let twin = unsafe { &mut *core::ptr::addr_of_mut!(TWIN_SEAL) };
-    zero_bytes(hands);
-    zero_bytes(twin);
-    if !seal_one(&b, &kh, hands) || !seal_one(&b, &kt, twin) {
+    if !seal_side(&b, &hall, b"kindling-hands", hands) || !seal_side(&b, &hall, b"kindling-twin", twin)
+    {
         return Err(shut());
     }
     if eq_bytes(hands, twin) {
@@ -416,6 +515,7 @@ fn save(book: &Book) -> Result<(), u64> {
 
 /// Best-effort: both leaves wax so a miss cannot split the next roll.
 fn wax_pair() {
+    cache_shut();
     let hands = unsafe { &mut *core::ptr::addr_of_mut!(HANDS_SEAL) };
     let twin = unsafe { &mut *core::ptr::addr_of_mut!(TWIN_SEAL) };
     zero_bytes(hands);
@@ -472,17 +572,22 @@ fn ink_hand(name: &[u8; NAME_LEN]) -> Result<(), u64> {
 
 fn empty_book() -> Book {
     Book {
-        magic: MAGIC,
         vol: crate::usb::volume_id(),
-        slots: [Slot {
-            flags: 0,
-            _pad: [0; 3],
-            name: [0; NAME_LEN],
-            salt: [0; SALT_LEN],
-            verifier: [0; HASH_LEN],
-        }; SLOTS],
-        _pad: [0; 8],
+        slots: [empty_slot(); SLOTS],
     }
+}
+
+fn fresh_hall() -> bool {
+    let mut hall = [0u8; 32];
+    if !rdrand_fill(&mut hall) || all_zero(&hall) {
+        return false;
+    }
+    unsafe { core::ptr::addr_of_mut!(HALL).write(hall) };
+    true
+}
+
+fn remember(book: &Book) {
+    cache_open(book, &hall_key());
 }
 
 /// Copy occupied names into `buf` as 32-byte records. Returns the count.
@@ -493,6 +598,7 @@ pub fn roll(buf: u64, len: u64) -> u64 {
     match load() {
         Err(e) => e,
         Ok(Load::Empty) => 0,
+        Ok(Load::Locked) => err(EAGAIN),
         Ok(Load::Live(book)) => {
             let mut n = 0u64;
             let mut i = 0usize;
@@ -538,7 +644,13 @@ pub fn enlist(name_ptr: u64, word_ptr: u64, confirm_ptr: u64) -> u64 {
     let word = &wb[..wl];
     let mut book = match load() {
         Err(e) => return e,
-        Ok(Load::Empty) => empty_book(),
+        Ok(Load::Locked) => return err(EAGAIN),
+        Ok(Load::Empty) => {
+            if !fresh_hall() {
+                return shut();
+            }
+            empty_book()
+        }
         Ok(Load::Live(b)) => b,
     };
     if find_name(&book, &name).is_some() {
@@ -563,20 +675,83 @@ pub fn enlist(name_ptr: u64, word_ptr: u64, confirm_ptr: u64) -> u64 {
         return shut();
     }
     let vol = crate::usb::volume_id();
+    let mask = mask_key(word, &salt, vol);
+    let wrap = xor32(&hall_key(), &mask);
+    if all_zero(&wrap) {
+        return shut();
+    }
     book.slots[i].flags = FLAG_LIVE;
     book.slots[i].name = name;
     book.slots[i].salt = salt;
-    book.slots[i].verifier = verifier(&salt, word, vol, &name);
+    book.slots[i].wrap = wrap;
     if let Err(e) = save(&book) {
         return e;
     }
+    remember(&book);
     let _ = ink_hand(&name);
     0
 }
 
 fn check_word(slot: &Slot, word: &[u8], vol: u32) -> bool {
-    let want = verifier(&slot.salt, word, vol, &slot.name);
-    eq_bytes(&want, &slot.verifier)
+    if slot.flags & FLAG_LIVE == 0 || all_zero(&slot.wrap) {
+        return false;
+    }
+    let mask = mask_key(word, &slot.salt, vol);
+    eq_bytes(&xor32(&slot.wrap, &mask), &hall_key())
+}
+
+/// House call 16. A sealed book stays shut until a keeper's word opens it.
+pub fn unlock(word_ptr: u64) -> u64 {
+    let (wb, wl) = match take_cstr(word_ptr, WORD_MAX) {
+        Ok(v) => v,
+        Err(e) => return err(e),
+    };
+    if is_open() {
+        return 0;
+    }
+    match load() {
+        Err(e) => e,
+        Ok(Load::Empty) | Ok(Load::Live(_)) => 0,
+        Ok(Load::Locked) => match open_word(&wb[..wl]) {
+            Tried::Live(book) => {
+                remember(&book);
+                0
+            }
+            Tried::Split => split(),
+            Tried::No => word_fails(),
+        },
+    }
+}
+
+fn open_word(word: &[u8]) -> Tried {
+    let vol = crate::usb::volume_id();
+    let hands = unsafe { &*core::ptr::addr_of!(HANDS_SEAL) };
+    let mut saw_split = false;
+    let mut i = 0usize;
+    while i < SLOTS {
+        let at = i * (SALT_LEN + 32);
+        let mut salt = [0u8; SALT_LEN];
+        let mut wrap = [0u8; 32];
+        copy_bytes(&mut salt, &hands[at..at + SALT_LEN]);
+        copy_bytes(&mut wrap, &hands[at + SALT_LEN..at + SALT_LEN + 32]);
+        if !all_zero(&wrap) {
+            let hall = xor32(&wrap, &mask_key(word, &salt, vol));
+            match try_hall(&hall) {
+                Tried::Live(book) => {
+                    unsafe { core::ptr::addr_of_mut!(HALL).write(hall) };
+                    return Tried::Live(book);
+                }
+                Tried::Split => saw_split = true,
+                Tried::No => {}
+            }
+        }
+        i += 1;
+    }
+    if saw_split {
+        Tried::Split
+    } else {
+        Tried::No
+    }
 }
 
 pub fn choose(name_ptr: u64, word_ptr: u64) -> u64 {
@@ -591,17 +766,16 @@ pub fn choose(name_ptr: u64, word_ptr: u64) -> u64 {
     let name = pad_name(&nb[..nl]);
     let book = match load() {
         Err(e) => return e,
+        Ok(Load::Locked) => return err(EAGAIN),
         Ok(Load::Empty) => return err(ENOENT),
         Ok(Load::Live(b)) => b,
     };
     let Some(i) = find_name(&book, &name) else {
-        speak("the word fails\n");
-        return err(EPERM);
+        return word_fails();
     };
     let vol = crate::usb::volume_id();
     if !check_word(&book.slots[i], &wb[..wl], vol) {
-        speak("the word fails\n");
-        return err(EPERM);
+        return word_fails();
     }
     let _ = ink_hand(&name);
     0
@@ -619,12 +793,12 @@ pub fn dismiss(name_ptr: u64, word_ptr: u64) -> u64 {
     let name = pad_name(&nb[..nl]);
     let mut book = match load() {
         Err(e) => return e,
+        Ok(Load::Locked) => return err(EAGAIN),
         Ok(Load::Empty) => return err(ENOENT),
         Ok(Load::Live(b)) => b,
     };
     let Some(i) = find_name(&book, &name) else {
-        speak("the word fails\n");
-        return err(EPERM);
+        return word_fails();
     };
     if live_count(&book) <= 1 {
         speak("the last hand stays\n");
@@ -632,18 +806,14 @@ pub fn dismiss(name_ptr: u64, word_ptr: u64) -> u64 {
     }
     let vol = crate::usb::volume_id();
     if !check_word(&book.slots[i], &wb[..wl], vol) {
-        speak("the word fails\n");
-        return err(EPERM);
+        return word_fails();
     }
-    book.slots[i] = Slot {
-        flags: 0,
-        _pad: [0; 3],
-        name: [0; NAME_LEN],
-        salt: [0; SALT_LEN],
-        verifier: [0; HASH_LEN],
-    };
+    book.slots[i] = empty_slot();
     match save(&book) {
-        Ok(()) => 0,
+        Ok(()) => {
+            remember(&book);
+            0
+        }
         Err(e) => e,
     }
 }

@@ -62,6 +62,18 @@ def serial_has(mark: str, timeout: float) -> str:
     return text
 
 
+def wait_times(mark: str, n: int, timeout: float) -> str:
+    end = time.time() + timeout
+    text = ""
+    while time.time() < end:
+        if Path(SER).is_file():
+            text = Path(SER).read_bytes().decode(errors="replace").replace("\r", "")
+            if text.count(mark) >= n:
+                return text
+        time.sleep(0.05)
+    return text
+
+
 def send_keys(sock: socket.socket, keys: str) -> None:
     for ch in keys:
         if ch == "\n":
@@ -247,14 +259,19 @@ def main() -> int:
         proc = None
 
         proc, sock, serial = boot("kindling: ingle ok\ningle\n")
-        serial = serial_has("who keeps this fire", 4)
+        serial = serial_has("speak the word", 8)
+        t = serial.replace("\r", "")
+        if "speak the word" not in t:
+            return fail("no word before the hall", t)
+        send_keys(sock, f"{WORD}\n")
+        serial = serial_has("1 gil", 8)
         t = serial.replace("\r", "")
         if "who keeps this fire" not in t:
             return fail("no hall on second boot", t)
         if "1 gil" not in t and "1 gil\n" not in crush(t):
             return fail("hall did not list gil", t)
         send_keys(sock, "1")
-        serial = serial_has("speak the word", 4)
+        serial = wait_times("speak the word", 2, 8)
         t = serial.replace("\r", "")
         if "speak the word" not in t:
             return fail("no word prompt on choose", t)

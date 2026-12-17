@@ -3,10 +3,11 @@
 ; Answers: the name is cut / the word sleeps in the twin.
 ; Choose: this fire knows you. Dismiss: that name is given back.
 ; Confirm miss: the second word is a stranger.
-; Later: list keepers; digit chooses, n enlists, d dismisses,
-; r recasts. The word echoes as stars. Name keys echo. Backspace edits.
+; Later: the word opens the book, then the hall lists keepers.
+; Digit chooses, n enlists, d dismisses, r recasts.
+; The word echoes as stars. Name keys echo. Backspace edits.
 ; House calls: write 2, read 10, glean 8, roll 11, enlist 12,
-; choose 13, dismiss 14, cast 15, exit 1.
+; choose 13, dismiss 14, cast 15, unlock 16, exit 1.
 ; Book leaves hands/twin are 716 bytes (kernel SEAL_LEN).
 
         bits    64
@@ -29,6 +30,8 @@ start:
         lea     rdi, [rel rollbuf]
         mov     rsi, 256
         int     0xE0
+        cmp     rax, -11                ; sealed: the word comes before the list
+        je      .locked
         test    rax, rax
         js      die
         mov     r13, rax                ; count
@@ -90,6 +93,19 @@ start:
         cmp     rax, -22                ; -EINVAL confirm
         je      .askword_first
         jmp     .cycle                  ; ink miss; a lone leaf is wax; split dies on roll
+
+.locked:
+        call    ask_one_word
+        test    rax, rax
+        jnz     .locked
+        mov     rax, 16                 ; unlock
+        lea     rdi, [rel wordbuf]
+        int     0xE0
+        test    rax, rax
+        jns     .cycle
+        cmp     rax, -1                  ; the word fails: ask again
+        je      .locked
+        jmp     die
 
 .hall:
         WRITE   ask, 20

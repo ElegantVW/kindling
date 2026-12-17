@@ -57,7 +57,7 @@ make below          # full below gate (audit+trap+fmap+fw-trap+efi+efi-ingle+efi
 True on `fe1ab235`. `make audit` and `make below` do not build these shapes.
 
 - A live spark may only hand Kindling an address in its own image or its cup. A kernel address returns `-EFAULT`. Spark pages are wiped on the way in and on the way out.
-- The book wrapping key is still SHA-256 of a public label plus volume serial `85C7-AA81`, because the hall lists names before the word is typed. A person with the disk can still build a seal. A spark cannot: `stow` of `hands` / `twin` / `hand` and `glean` of `hands` / `twin` return `-EPERM`. The word itself is PBKDF2-HMAC-SHA256, 256 rounds, not one bare hash. 716 zero bytes still reads as an empty book when the host planted wax. The GCM tag check is real.
+- The seal key is a random hall key. Each keeper's word hides it (PBKDF2-HMAC-SHA256, 256 rounds, XOR). The hall asks for a word before it lists names. A seal built from the old public recipe does not open and does not become a new keeper. 716 zero bytes, or a missing leaf, is still an empty book (that is also what a full wipe looks like). A spark still cannot `stow` `hands` / `twin` / `hand` or `glean` the seals. The GCM tag check is real.
 - `'LDOK'` is the last four bytes of the loader slot.
 - A 1 MiB leaf in `scripts/mkimg.py` sector-pads to 2049 sectors and covers the kernel after the XOR and `'KNDL'` check.
 - A FAT next-cluster number is not clipped to the partition. An early end on `glean` returns a short count. `load_fat` and a FAT `stow` still fail closed.

@@ -360,6 +360,18 @@ def serial_has(mark: str, timeout: float) -> str:
     return text
 
 
+def wait_times(mark: str, n: int, timeout: float) -> str:
+    end = time.time() + timeout
+    text = ""
+    while time.time() < end:
+        if Path(SER).is_file():
+            text = Path(SER).read_bytes().decode(errors="replace").replace("\r", "")
+            if text.count(mark) >= n:
+                return text
+        time.sleep(0.05)
+    return text
+
+
 def send_keys(sock: socket.socket, keys: str) -> None:
     for ch in keys:
         if ch == "\n":
@@ -799,20 +811,25 @@ def main() -> int:
     proc = boot_once(code)
     sock = None
     try:
-        serial = serial_has("who keeps this fire", 25)
+        serial = serial_has("speak the word", 25)
+        t = serial.replace("\r", "")
+        if "speak the word" not in t:
+            return fail("no word before the hall", serial)
+        sock = monitor()
+        if sock is None:
+            return fail("no monitor on second boot")
+        send_keys(sock, f"{WORD}\n")
+        serial = serial_has("1 gil", 25)
         t = serial.replace("\r", "")
         if "who keeps this fire" not in t:
             return fail("no hall on second boot", serial)
         if "1 gil" not in t:
             return fail("hall did not list gil", serial)
-        sock = monitor()
-        if sock is None:
-            return fail("no monitor on second boot")
         send_keys(sock, "n")
-        serial = serial_has("who keeps this fire", 8)
+        serial = wait_times("who keeps this fire", 2, 8)
         t = serial.replace("\r", "")
         send_keys(sock, f"{NAME2}\n")
-        serial = serial_has("speak the word", 8)
+        serial = wait_times("speak the word", 2, 8)
         if "speak the word" not in serial.replace("\r", ""):
             return fail("no word prompt for new keeper", serial)
         send_keys(sock, f"{WORD}\n")
@@ -827,7 +844,7 @@ def main() -> int:
         if "2 oak" not in t:
             return fail("hall did not list oak after enlist", t)
         send_keys(sock, "2")
-        serial = serial_has("speak the word", 8)
+        serial = wait_times("speak the word", 3, 8)
         send_keys(sock, f"{WORD}\n")
         serial = serial_has(KNOWS, 8)
         t = serial.replace("\r", "")
@@ -852,17 +869,22 @@ def main() -> int:
     proc = boot_once(code)
     sock = None
     try:
-        serial = serial_has("who keeps this fire", 25)
+        serial = serial_has("speak the word", 25)
         t = serial.replace("\r", "")
-        if "1 gil" not in t or "2 oak" not in t:
-            return fail("hall lost a keeper", t)
+        if "speak the word" not in t:
+            return fail("no word before dismiss boot", t)
         sock = monitor()
         if sock is None:
             return fail("no monitor on dismiss boot")
+        send_keys(sock, f"{WORD}\n")
+        serial = serial_has("2 oak", 25)
+        t = serial.replace("\r", "")
+        if "1 gil" not in t or "2 oak" not in t:
+            return fail("hall lost a keeper", t)
         send_keys(sock, "d")
-        serial = serial_has("who keeps this fire", 8)
+        serial = wait_times("who keeps this fire", 2, 8)
         send_keys(sock, "1\n")
-        serial = serial_has("speak the word", 8)
+        serial = wait_times("speak the word", 2, 8)
         send_keys(sock, f"{WORD}\n")
         serial = serial_has(GIVEN, 8)
         t = serial.replace("\r", "")
@@ -873,16 +895,16 @@ def main() -> int:
         if "the last hand stays" in t:
             return fail("dismissed a keeper that was not last, but last stayed", t)
         send_keys(sock, "d")
-        serial = serial_has("who keeps this fire", 8)
+        serial = wait_times("who keeps this fire", 3, 8)
         send_keys(sock, "1\n")
-        serial = serial_has("speak the word", 8)
+        serial = wait_times("speak the word", 3, 8)
         send_keys(sock, f"{WORD}\n")
         serial = serial_has("the last hand stays", 8)
         t = serial.replace("\r", "")
         if "the last hand stays" not in t:
             return fail("last keeper was dismissed", t)
         send_keys(sock, "1")
-        serial = serial_has("speak the word", 8)
+        serial = wait_times("speak the word", 4, 8)
         send_keys(sock, f"{WORD}\n")
         serial = serial_has(KNOWS, 8)
         t = wait_greet(KNOWS, NAME2, 8)
