@@ -655,9 +655,10 @@ fn copy_out(src: u64, len: u64) -> Option<u64> {
     Some(dst)
 }
 
-fn kindle_bytes(src: u64, len: u64) -> u64 {
+fn kindle_bytes(src: u64, len: u64, name: &[u8]) -> u64 {
     match load_spark(src, len) {
         Ok(realm) => {
+            crate::house::note_child(name);
             crate::house::kindle(realm);
             0
         }
@@ -695,6 +696,7 @@ fn spawn_volume(name: &[u8], had_cairn: bool) -> u64 {
         }
     };
     crate::mm::release_run(tmp, n);
+    crate::house::note_child(name);
     crate::house::kindle(realm);
     0
 }
@@ -717,7 +719,7 @@ pub fn spawn(name_ptr: u64) -> u64 {
     let nm = &name[..nl];
     match open() {
         Some(c) => match find(&c, nm, 1) {
-            Ok((src, len)) => kindle_bytes(src, len),
+            Ok((src, len)) => kindle_bytes(src, len, nm),
             Err(e) if e == EIO => err(EIO),
             Err(_) => spawn_volume(nm, true),
         },
@@ -744,6 +746,7 @@ pub fn run_spawn(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: spawn ok\n");
+    crate::house::note_spark(b"ember");
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -766,6 +769,7 @@ pub fn run_leaf(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: leaf ok\n");
+    crate::house::note_spark(b"leaf");
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -788,6 +792,7 @@ pub fn run_ingle(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: ingle ok\n");
+    crate::house::note_spark(b"ingle");
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -801,6 +806,7 @@ pub fn light_ingle(cup_top: u64) -> ! {
         && let Ok(realm) = load_spark(src, len)
     {
         serial_print("kindling: ingle ok\n");
+        crate::house::note_spark(b"ingle");
         crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
     }
     serial_print("kindling: no ingle\n");
@@ -828,6 +834,7 @@ pub fn run_gleam(cup_top: u64) -> ! {
         Err(_) => spawn_fail(3),
     };
     serial_print("kindling: gleam ok\n");
+    crate::house::note_spark(b"gleam");
     crate::house::enter_user_in(realm.entry, realm.cup_top, realm.cr3);
 }
 
@@ -880,5 +887,6 @@ pub fn run_tale(cup_top: u64) -> ! {
         i += 1;
     }
     serial_print("kindling: tale ok\n");
+    crate::house::note_spark(b"tale");
     crate::house::enter_user(dst);
 }

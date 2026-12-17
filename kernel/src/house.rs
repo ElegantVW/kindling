@@ -176,28 +176,171 @@ fn user_ok(ptr: u64, len: u64) -> bool {
     covers(ptr, len, c.va, span) || covers(ptr, len, c.cup_base, crate::mm::STACK_MANA)
 }
 
-fn name_eq(ptr: u64, lit: &[u8]) -> bool {
+const NAME_CAP: usize = 64;
+
+static mut SPARK_NAME: [u8; NAME_CAP] = [0; NAME_CAP];
+static mut SPARK_NLEN: usize = 0;
+static mut PARENT_NAME: [u8; NAME_CAP] = [0; NAME_CAP];
+static mut PARENT_NLEN: usize = 0;
+
+/// Suite commands. Stow of these names is refused. ASCII case is folded.
+const GROVE: &[&[u8]] = &[
+    b"grove",
+    b"bulwark",
+    b"seal",
+    b"seal-login",
+    b"seald",
+    b"pixie",
+    b"siren",
+    b"goblin",
+    b"knock",
+    b"mourama",
+    b"kur",
+    b"magpie",
+    b"fairy",
+    b"fairy-lantern",
+    b"spellbook",
+    b"hearth",
+    b"rift",
+    b"scroll",
+];
+
+fn write_name(slot: *mut [u8; NAME_CAP], name: &[u8]) -> usize {
+    let n = name.len().min(NAME_CAP);
+    unsafe {
+        let p = slot as *mut u8;
+        let mut i = 0usize;
+        while i < n {
+            p.add(i).write(name[i]);
+            i += 1;
+        }
+        while i < NAME_CAP {
+            p.add(i).write(0);
+            i += 1;
+        }
+    }
+    n
+}
+
+/// The spark Kindling is about to enter. Clears any saved parent.
+pub fn note_spark(name: &[u8]) {
+    unsafe {
+        let n = write_name(addr_of_mut!(SPARK_NAME), name);
+        addr_of_mut!(SPARK_NLEN).write(n);
+        addr_of_mut!(PARENT_NLEN).write(0);
+    }
+}
+
+/// A spawned spark. The current name is kept and restored when it smoors.
+pub fn note_child(name: &[u8]) {
+    unsafe {
+        let parent = addr_of!(SPARK_NAME).read();
+        let pn = addr_of!(SPARK_NLEN).read();
+        addr_of_mut!(PARENT_NAME).write(parent);
+        addr_of_mut!(PARENT_NLEN).write(pn);
+        let n = write_name(addr_of_mut!(SPARK_NAME), name);
+        addr_of_mut!(SPARK_NLEN).write(n);
+    }
+}
+
+fn restore_parent() {
+    unsafe {
+        let parent = addr_of!(PARENT_NAME).read();
+        let pn = addr_of!(PARENT_NLEN).read();
+        addr_of_mut!(SPARK_NAME).write(parent);
+        addr_of_mut!(SPARK_NLEN).write(pn);
+        addr_of_mut!(PARENT_NLEN).write(0);
+    }
+}
+
+fn spark_name() -> [u8; NAME_CAP] {
+    unsafe { addr_of!(SPARK_NAME).read() }
+}
+
+fn spark_nlen() -> usize {
+    unsafe { addr_of!(SPARK_NLEN).read() }
+}
+
+fn user_name(ptr: u64) -> ([u8; NAME_CAP], usize) {
+    let mut name = [0u8; NAME_CAP];
+    let mut n = 0usize;
+    while n < NAME_CAP {
+        let b = unsafe { ((ptr + n as u64) as *const u8).read_volatile() };
+        if b == 0 {
+            break;
+        }
+        name[n] = b;
+        n += 1;
+    }
+    (name, n)
+}
+
+fn eq_fold(name: &[u8], grove: &[u8]) -> bool {
+    if name.len() != grove.len() {
+        return false;
+    }
     let mut i = 0usize;
-    while i < lit.len() {
-        let b = unsafe { ((ptr + i as u64) as *const u8).read_volatile() };
-        if b != lit[i] {
+    while i < name.len() {
+        let b = name[i];
+        let f = if b.is_ascii_uppercase() { b + 32 } else { b };
+        if f != grove[i] {
             return false;
         }
         i += 1;
     }
-    unsafe { ((ptr + lit.len() as u64) as *const u8).read_volatile() == 0 }
+    true
 }
 
-/// Seal leaves are kernel-only. `hand` may still be gleaned (the greeting).
+fn grove_name(name: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < GROVE.len() {
+        if eq_fold(name, GROVE[i]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Leaves the house spark already uses. A name with no row was handed nothing.
+fn handed(name: &[u8]) -> bool {
+    let spark = spark_name();
+    let n = spark_nlen();
+    let who = &spark[..n];
+    let allow: &[&[u8]] = match who {
+        b"ingle" | b"keeper" => &[b"hand"],
+        b"bud" => &[b"page"],
+        b"leaf" => &[b"LEAF"],
+        b"tale" => &[b"first-leaf", b"slate"],
+        b"wick" => &[b"second-leaf"],
+        _ => &[],
+    };
+    let mut i = 0usize;
+    while i < allow.len() {
+        if allow[i] == name {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Book names stay refused. A spark may touch only a leaf it was handed.
+/// A Grove name refuses `stow` even when handed.
 fn user_leaf_ok(n: u64, name: u64) -> bool {
-    let seal = name_eq(name, b"hands") || name_eq(name, b"twin");
+    if n != crate::cairn::GLEAN && n != crate::cairn::STOW {
+        return true;
+    }
+    let (buf, nl) = user_name(name);
+    let nm = &buf[..nl];
+    let seal = nm == b"hands" || nm == b"twin";
     if n == crate::cairn::GLEAN {
-        return !seal;
+        return !seal && handed(nm);
     }
-    if n == crate::cairn::STOW {
-        return !seal && !name_eq(name, b"hand");
+    if seal || nm == b"hand" || grove_name(nm) {
+        return false;
     }
-    true
+    handed(nm)
 }
 
 fn user_args_ok(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -287,10 +430,14 @@ pub fn dispatch(n: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 /// `extern "C"` is win64, so this is pinned.
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn house_entry(n: u64, a0: u64, a1: u64, a2: u64, cs: u64) -> u64 {
-    if (cs & 3) == 3 && light_live() {
-        let bad = user_args_ok(n, a0, a1, a2);
-        if bad != 0 {
-            return bad;
+    if (cs & 3) == 3 {
+        if light_live() {
+            let bad = user_args_ok(n, a0, a1, a2);
+            if bad != 0 {
+                return bad;
+            }
+        } else if (n == crate::cairn::GLEAN || n == crate::cairn::STOW) && !user_leaf_ok(n, a0) {
+            return err(EPERM);
         }
     }
     dispatch(n, a0, a1, a2)
@@ -439,6 +586,7 @@ pub fn guest_went_out() -> ! {
 
 /// The Light's spawn receives `word` in rax.
 pub fn smoor(word: u64) {
+    restore_parent();
     unsafe {
         let l = addr_of_mut!(LIGHT);
         (*l).word = word;

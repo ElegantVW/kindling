@@ -58,6 +58,7 @@ True on `fe1ab235`. `make audit` and `make below` do not build these shapes.
 
 - A live spark may only hand Kindling an address in its own image or its cup. A kernel address returns `-EFAULT`. Spark pages are wiped on the way in and on the way out.
 - The seal key is a random hall key. Each keeper's word hides it (PBKDF2-HMAC-SHA256, 256 rounds, XOR). The hall asks for a word before it lists names. A seal built from the old public recipe does not open and does not become a new keeper. 716 zero bytes, or a missing leaf, is still an empty book (that is also what a full wipe looks like). A spark still cannot `stow` `hands` / `twin` / `hand` or `glean` the seals. The GCM tag check is real.
+- A spark may `glean` or `stow` only a leaf it was handed (`ingle` and `keeper` get `hand`, `bud` gets `page`, `leaf` gets `LEAF`, `tale` gets `first-leaf` and `slate`, `wick` gets `second-leaf`). Any other spark is handed nothing. A Grove name (`grove`, `bulwark`, `seal`, `pixie`, `siren`, `goblin`, `knock`, `mourama`, `kur`, `magpie`, `fairy`, `fairy-lantern`, `spellbook`, `hearth`, `rift`, `scroll`, and Seal's `seal-login` / `seald`) refuses `stow`.
 - `'LDOK'` is the last four bytes of the loader slot.
 - A 1 MiB leaf in `scripts/mkimg.py` sector-pads to 2049 sectors and covers the kernel after the XOR and `'KNDL'` check.
 - A FAT next-cluster number is not clipped to the partition. An early end on `glean` returns a short count. `load_fat` and a FAT `stow` still fail closed.
