@@ -366,12 +366,15 @@ pub fn glean(name_ptr: u64, buf: u64, len: u64) -> u64 {
         Err(e) => return err(e),
     };
     let nm = &name[..nl];
+    if let Some(e) = seal_shut(nm) {
+        return e;
+    }
     if crate::kindlog::is_book_leaf(nm) && crate::kindlog::named() {
         return glean_volume(nm, buf, len, open().is_some());
     }
     match open() {
         Some(c) => match find(&c, nm, 0) {
-            Ok((da, dl)) => copy_leaf(da, dl, buf, len),
+            Ok((da, dl)) => copy_leaf(nm, da, dl, buf, len),
             Err(e) if e == EIO => err(EIO),
             Err(_) => glean_volume(nm, buf, len, true),
         },
@@ -379,8 +382,63 @@ pub fn glean(name_ptr: u64, buf: u64, len: u64) -> u64 {
     }
 }
 
-fn copy_leaf(da: u64, dl: u64, buf: u64, len: u64) -> u64 {
+fn leaf_nonce(key: &[u8; 32], name: &[u8]) -> [u8; 12] {
+    let mut msg = [0u8; 96];
+    let head = b"kindling-leaf";
+    let mut n = 0usize;
+    while n < head.len() {
+        msg[n] = head[n];
+        n += 1;
+    }
+    let mut i = 0usize;
+    while i < name.len() && n < msg.len() {
+        msg[n] = name[i];
+        n += 1;
+        i += 1;
+    }
+    let tag = crate::sha256::hmac(key, &msg[..n]);
+    let mut nonce = [0u8; 12];
+    i = 0;
+    while i < 12 {
+        nonce[i] = tag[i];
+        i += 1;
+    }
+    nonce
+}
+
+/// Personal leaves stay dark until the word, once a keeper exists.
+fn seal_shut(name: &[u8]) -> Option<u64> {
+    if crate::kindlog::is_book_leaf(name) {
+        return None;
+    }
+    match crate::book::leaf_door() {
+        crate::book::LeafDoor::Shut => Some(err(EAGAIN)),
+        _ => None,
+    }
+}
+
+fn apply_seal(name: &[u8], src: u64, dst: u64, len: u64) -> bool {
+    let crate::book::LeafDoor::Open(key) = crate::book::leaf_door() else {
+        return false;
+    };
+    if crate::kindlog::is_book_leaf(name) {
+        return false;
+    }
+    let nonce = leaf_nonce(&key, name);
+    crate::aes::ctr_xor(&key, &nonce, src, dst, len)
+}
+
+fn copy_leaf(name: &[u8], da: u64, dl: u64, buf: u64, len: u64) -> u64 {
     let n = len.min(dl);
+    // Book leaves must not ask the door: opening the book reads them.
+    if !crate::kindlog::is_book_leaf(name) {
+        if let crate::book::LeafDoor::Open(_) = crate::book::leaf_door() {
+            if !apply_seal(name, da, buf, n) {
+                return err(EIO);
+            }
+            return n;
+        }
+    }
     let mut i = 0u64;
     while i < n {
         let b = unsafe { ((da + i) as *const u8).read_volatile() };
@@ -400,7 +458,11 @@ fn glean_volume(name: &[u8], buf: u64, len: u64, had_cairn: bool) -> u64 {
         }
     }
     if crate::usb::fat_live() {
-        crate::usb::glean_fat(name, buf, len)
+        let n = crate::usb::glean_fat(name, buf, len);
+        if (n as i64) > 0 {
+            let _ = apply_seal(name, buf, buf, n);
+        }
+        n
     } else if had_cairn {
         err(ENOENT)
     } else {
@@ -456,6 +518,9 @@ pub fn stow(name_ptr: u64, buf: u64, len: u64) -> u64 {
         Err(e) => return err(e),
     };
     let nm = &name[..nl];
+    if let Some(e) = seal_shut(nm) {
+        return e;
+    }
     if crate::kindlog::is_book_leaf(nm) && crate::kindlog::named() {
         return stow_volume(nm, buf, len, open().is_some());
     }
@@ -465,7 +530,7 @@ pub fn stow(name_ptr: u64, buf: u64, len: u64) -> u64 {
                 if len != dl {
                     return err(EPERM);
                 }
-                stow_cairn(&c, da, dl, buf)
+                stow_cairn(&c, nm, da, dl, buf)
             }
             Err(e) if e == EIO => err(EIO),
             Err(_) => stow_volume(nm, buf, len, true),
@@ -487,21 +552,44 @@ fn stow_volume(name: &[u8], buf: u64, len: u64, had_cairn: bool) -> u64 {
     if !crate::usb::fat_live() {
         return if had_cairn { err(ENOENT) } else { err(ENODEV) };
     }
-    crate::usb::stow_fat(name, buf, len)
+    let crate::book::LeafDoor::Open(_) = crate::book::leaf_door() else {
+        return crate::usb::stow_fat(name, buf, len);
+    };
+    if crate::kindlog::is_book_leaf(name) {
+        return crate::usb::stow_fat(name, buf, len);
+    }
+    let Some(dst) = take_pages(len) else {
+        return err(EIO);
+    };
+    if !apply_seal(name, buf, dst, len) {
+        crate::mm::release_run(dst, len);
+        return err(EIO);
+    }
+    let n = crate::usb::stow_fat(name, dst, len);
+    crate::mm::release_run(dst, len);
+    n
 }
 
-fn stow_cairn(c: &Cairn, da: u64, dl: u64, buf: u64) -> u64 {
+fn stow_cairn(c: &Cairn, name: &[u8], da: u64, dl: u64, buf: u64) -> u64 {
     // KMAP scratch fields the loader left: cairn_lba + sectors at +20/+24.
     let (clba, csec) = unsafe {
         let k = KMAP_RAM as *const u32;
         (k.add(5).read_volatile(), k.add(6).read_volatile())
     };
-    // Re-ink the RAM copy first (volatile both ways — DMA-adjacent).
-    let mut i = 0u64;
-    while i < dl {
-        let b = unsafe { ((buf + i) as *const u8).read_volatile() };
-        unsafe { ((da + i) as *mut u8).write_volatile(b) };
-        i += 1;
+    // Re-ink the RAM copy first. An open book scrambles a personal leaf in place.
+    let scramble = matches!(crate::book::leaf_door(), crate::book::LeafDoor::Open(_))
+        && !crate::kindlog::is_book_leaf(name);
+    if scramble {
+        if !apply_seal(name, buf, da, dl) {
+            return err(EIO);
+        }
+    } else {
+        let mut i = 0u64;
+        while i < dl {
+            let b = unsafe { ((buf + i) as *const u8).read_volatile() };
+            unsafe { ((da + i) as *mut u8).write_volatile(b) };
+            i += 1;
+        }
     }
     // Leaf xor field sits at the 4-aligned tail of the data.
     let xe = align_up(da - c.base + dl, 4);
@@ -1103,4 +1191,36 @@ pub fn run_tale(cup_top: u64) -> ! {
     let (cup, cup_len) = crate::house::user_stack();
     crate::house::note_image(b"tale", dst, len, cup, cup_len);
     crate::house::enter_user(dst);
+}
+
+/// Open a test keeper and stow a personal leaf. The disk must not keep the
+/// plaintext. The word brings it back. Never returns.
+#[cfg(feature = "seal-test")]
+pub fn run_seal() -> ! {
+    let keeper = b"gil\0";
+    let word = b"seal-word\0";
+    let enlisted = crate::book::enlist(
+        keeper.as_ptr() as u64,
+        word.as_ptr() as u64,
+        word.as_ptr() as u64,
+    );
+    if enlisted != 0 {
+        serial_print("kindling: seal FAIL enlist\n");
+        hcf();
+    }
+    let leaf = b"note\0";
+    let pt = b"sealed-leaf-ok!!";
+    let laid = stow(leaf.as_ptr() as u64, pt.as_ptr() as u64, pt.len() as u64);
+    if laid != pt.len() as u64 {
+        serial_print("kindling: seal FAIL stow\n");
+        hcf();
+    }
+    let mut got = [0u8; 16];
+    let n = glean(leaf.as_ptr() as u64, got.as_mut_ptr() as u64, got.len() as u64);
+    if n != pt.len() as u64 || got != *pt {
+        serial_print("kindling: seal FAIL glean\n");
+        hcf();
+    }
+    serial_print("seal: clear\n");
+    hcf();
 }

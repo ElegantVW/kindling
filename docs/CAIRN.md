@@ -67,6 +67,18 @@ The mark key lives in the kernel image (`kernel/spark.key`), not in the cairn.
 A running spark cannot read it. Someone who can read that image can recompute
 the mark. Leaves have no mark.
 
+## Disk seal
+
+A personal leaf is scrambled while the book is open. The mask is AES-256-CTR.
+The nonce comes from the hall key and the leaf's name, so the leaf stays the
+same length. The hall key is the random per-install key already hidden by the
+keeper's word. It is not the spark mark, and it is not in the repo.
+
+No keeper yet: the leaf is plain, which is how the gate images that never
+enlist still boot. A keeper exists and the word has not been given: `glean`
+and `stow` of a personal leaf return `-EAGAIN`. Book leaves (`hands`, `twin`,
+`hand`) are never passed through this mask.
+
 ## Loader's oath
 
 `cerne-ld` reads the KMAP, loads the kernel as before, then — when

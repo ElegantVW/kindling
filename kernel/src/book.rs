@@ -430,6 +430,63 @@ fn hall_key() -> [u8; 32] {
     unsafe { core::ptr::addr_of!(HALL).read() }
 }
 
+/// The leaf seal. `Plain` when there is no keeper. `Shut` when a keeper
+/// exists and the word has not been given. `Open` is the hall key, which
+/// is not stored on the disk in the clear.
+pub enum LeafDoor {
+    Plain,
+    Shut,
+    Open([u8; 32]),
+}
+
+static mut SEALED: bool = false;
+
+fn set_sealed(v: bool) {
+    unsafe { core::ptr::addr_of_mut!(SEALED).write(v) };
+}
+
+fn sealed() -> bool {
+    unsafe { core::ptr::addr_of!(SEALED).read() }
+}
+
+/// Read the book once at boot. Quiet: a missing book is not a split.
+/// Must not run from inside a leaf read or write. Those share the seal buffers.
+pub fn notice() {
+    set_sealed(false);
+    if !crate::cpu::has_aes_ni() || !crate::cpu::has_rdrand() {
+        return;
+    }
+    let hands = unsafe { &mut *core::ptr::addr_of_mut!(HANDS_SEAL) };
+    let twin = unsafe { &mut *core::ptr::addr_of_mut!(TWIN_SEAL) };
+    zero_bytes(hands);
+    zero_bytes(twin);
+    let (Some(a), Some(b)) = (glean_one(&HANDS_NAME, hands), glean_one(&TWIN_NAME, twin)) else {
+        return;
+    };
+    if side_wax(a, hands) || side_wax(b, twin) {
+        return;
+    }
+    if a == SEAL_LEN as u64 && b == SEAL_LEN as u64 && eq_bytes(&hands[..CLEAR_LEN], &twin[..CLEAR_LEN])
+    {
+        set_sealed(true);
+    }
+}
+
+pub fn leaf_door() -> LeafDoor {
+    if is_open() {
+        let key = hall_key();
+        if all_zero(&key) {
+            return LeafDoor::Shut;
+        }
+        return LeafDoor::Open(key);
+    }
+    if sealed() {
+        LeafDoor::Shut
+    } else {
+        LeafDoor::Plain
+    }
+}
+
 fn cached() -> Book {
     unsafe { core::ptr::addr_of!(CACHED).read() }
 }
@@ -461,6 +518,7 @@ fn load() -> Result<Load, u64> {
     if a != SEAL_LEN as u64 || b != SEAL_LEN as u64 {
         return Err(split());
     }
+    set_sealed(true);
     // The clear directories are the same bytes. A torn twin fails closed.
     if !eq_bytes(&hands[..CLEAR_LEN], &twin[..CLEAR_LEN]) {
         return Err(split());

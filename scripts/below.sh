@@ -178,6 +178,21 @@ make steel >/dev/null
 python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
   --kernel kernel/kernel.fw.bin --out kindling.img
 
+echo "---- seal ----"
+python3 -c "from pathlib import Path; Path('spark/hands.bin').write_bytes(bytes(716)); Path('spark/twin.bin').write_bytes(bytes(716)); Path('spark/note.bin').write_bytes(bytes(16))"
+make -C kernel seal-bin
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.seal.bin --out kindling-seal.img \
+  --leaf note=spark/note.bin --leaf hands=spark/hands.bin \
+  --leaf twin=spark/twin.bin
+got=$(timeout --foreground --signal=KILL 8 "$QEMU" -M pc -cpu qemu64,+aes,+rdrand -m 256M \
+  -bios "$FW" -drive if=ide,format=raw,file=kindling-seal.img \
+  -display none -serial stdio -no-reboot -no-shutdown 2>/dev/null | tr -d '\r' || true)
+printf '%s\n' "$got" | python3 scripts/check-seal.py kindling-seal.img
+make steel >/dev/null
+python3 scripts/mkimg.py --loader ld/cerne-ld.bin \
+  --kernel kernel/kernel.fw.bin --out kindling.img
+
 echo "---- spawn ----"
 nasm -f bin -o spark/wick.bin spark/wick.asm
 nasm -f bin -o spark/ember.bin spark/ember.asm

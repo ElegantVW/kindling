@@ -268,6 +268,42 @@ fn ctr_crypt(rk: &RoundKeys, nonce: &[u8; 12], src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// XOR `len` bytes from `src` onto `dst` with AES-256-CTR. `src` and `dst` may be the same.
+/// False if AES-NI is missing.
+pub fn ctr_xor(key: &[u8; 32], nonce: &[u8; 12], src: u64, dst: u64, len: u64) -> bool {
+    if !crate::cpu::has_aes_ni() {
+        return false;
+    }
+    unsafe {
+        fxsave(&mut *core::ptr::addr_of_mut!(FX));
+        *core::ptr::addr_of_mut!(RK) = expand(key);
+        let rk = &*core::ptr::addr_of!(RK);
+        let mut ctr = [0u8; 16];
+        let mut i = 0usize;
+        while i < 12 {
+            ctr[i] = nonce[i];
+            i += 1;
+        }
+        ctr[15] = 1;
+        inc32(&mut ctr);
+        let mut off = 0u64;
+        while off < len {
+            let ks = encrypt(rk, &ctr);
+            let n = (len - off).min(16);
+            let mut j = 0u64;
+            while j < n {
+                let b = ((src + off + j) as *const u8).read_volatile();
+                ((dst + off + j) as *mut u8).write_volatile(b ^ ks[j as usize]);
+                j += 1;
+            }
+            inc32(&mut ctr);
+            off += n;
+        }
+        fxrstor(&*core::ptr::addr_of!(FX));
+    }
+    true
+}
+
 /// AES-256-ECB of one block. None if AES-NI is missing.
 #[allow(dead_code)]
 pub fn ecb_block(key: &[u8; 32], block: &[u8; 16]) -> Option<[u8; 16]> {
